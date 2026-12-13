@@ -146,6 +146,17 @@ export async function dispatchInboundToAiReply(
     const businesses = await loadActiveBusinesses(db, accountId)
     let business: AiBusiness | null =
       businesses.find((b) => b.id === conv.ai_business_id) ?? null
+    // A customer coming back after a long silence starts a new enquiry:
+    // forget the business and work it out again (or ask).
+    let freshStart = false
+    if (
+      business &&
+      businesses.length > 1 &&
+      (await returnedAfterSilence(db, conversationId))
+    ) {
+      business = null
+      freshStart = true
+    }
     const tapped = businessFromReplyId(interactiveReplyId, businesses)
     if (tapped) {
       business = tapped
@@ -208,7 +219,10 @@ export async function dispatchInboundToAiReply(
       if (businesses.length === 1) {
         business = businesses[0]
       } else {
-        business = await classifyBusiness(config, businesses, messages, logUsage)
+        // After a long silence, judge by the new message alone — the old
+        // history is about the previous enquiry.
+        const recent = freshStart ? messages.slice(-1) : messages
+        business = await classifyBusiness(config, businesses, recent, logUsage)
       }
       if (business) {
         await saveBusiness(db, conversationId, business.id)
@@ -241,7 +255,12 @@ export async function dispatchInboundToAiReply(
     if (business && businesses.length > 1) {
       const sw = parseSwitch(text, businesses)
       text = sw.text
-      if (sw.target && sw.target.id !== business.id) {
+      // A bare greeting is never a reason to change business.
+      if (
+        sw.target &&
+        sw.target.id !== business.id &&
+        !isGreeting(latestUserMessage(messages))
+      ) {
         business = sw.target
         await saveBusiness(db, conversationId, business.id)
         result = await answerFor(business)
@@ -524,6 +543,28 @@ function attachImageToLastUserTurn(messages: ChatMessage[], image: ChatImage): v
     }
   }
   messages.push({ role: 'user', content: '[Image]', images: [image] })
+}
+
+/** Silence after which a returning customer counts as a new enquiry
+ *  (matches WhatsApp's 24-hour customer-service window). */
+const BUSINESS_RESET_AFTER_MS = 24 * 60 * 60 * 1000
+
+/** True when the customer's previous message (before the one being
+ *  answered) is older than the reset window. */
+async function returnedAfterSilence(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+): Promise<boolean> {
+  const { data, error } = await db
+    .from('messages')
+    .select('message_id, created_at')
+    .eq('conversation_id', conversationId)
+    .eq('sender_type', 'customer')
+    .order('created_at', { ascending: false })
+    .limit(2)
+  if (error || !data || data.length < 2) return false
+  const previous = Date.parse((data[1] as { created_at: string }).created_at)
+  return Number.isFinite(previous) && Date.now() - previous > BUSINESS_RESET_AFTER_MS
 }
 
 async function hasNewerInbound(

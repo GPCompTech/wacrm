@@ -475,6 +475,9 @@ describe('dispatchInboundToAiReply — several businesses', () => {
 
   it('switches business when the model asks to, then answers for the new one', async () => {
     h.state.conv = { ...h.state.conv, ai_business_id: 'biz-cbse' }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'do you also build websites?' },
+    ])
     h.generateReply
       .mockResolvedValueOnce({ text: '[[SWITCH:2]]', handoff: false })
       .mockResolvedValueOnce({ text: 'We build websites!', handoff: false })
@@ -575,5 +578,43 @@ describe('dispatchInboundToAiReply — several businesses', () => {
       { role: 'user', content: 'hello' },
       { role: 'user', content: 'hi' },
     ])
+  })
+
+  it('does not switch business on a bare greeting', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.generateReply.mockResolvedValueOnce({ text: '[[SWITCH:1]]', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(1)
+    expect(h.state.updatePayload ?? {}).not.toHaveProperty('ai_business_id')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Hello! 👋 Welcome to GPCompTech. How can I help you today?',
+      }),
+    )
+  })
+
+  it('asks again when the customer returns after a day of silence', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.state.latestInbound = [
+      { message_id: 'wamid.inbound-1', created_at: new Date().toISOString() },
+      {
+        message_id: 'wamid.old',
+        created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ] as never
+    h.generateReply.mockResolvedValueOnce({ text: '0', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendInteractiveButtons).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the business when the customer wrote recently', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.state.latestInbound = [
+      { message_id: 'wamid.inbound-1', created_at: new Date().toISOString() },
+      { message_id: 'wamid.prev', created_at: new Date(Date.now() - 60_000).toISOString() },
+    ] as never
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendInteractiveButtons).not.toHaveBeenCalled()
+    expect(h.engineSendText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello!' }))
   })
 })
