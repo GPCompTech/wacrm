@@ -1288,8 +1288,12 @@ export function MessageThread({
         handoffSummary={conversation.ai_handoff_summary}
         assignedAgentId={assignedAgentId}
         currentUserId={user?.id}
+        refreshKey={messages.length > 0 ? `${messages.length}:${messages[messages.length - 1].id}` : null}
         onChange={(patch) => {
-          if ("assigned_agent_id" in patch) {
+          if (
+            "assigned_agent_id" in patch &&
+            (patch.assigned_agent_id ?? null) !== assignedAgentId
+          ) {
             onAssignChange(conversation.id, patch.assigned_agent_id ?? null);
           }
         }}

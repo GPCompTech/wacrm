@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useTranslations } from "next-intl";
 import { useAuth } from "@/hooks/use-auth";
 import { fetchAiAccountStatus } from "@/lib/ai/account-status-cache";
+import { createClient } from "@/lib/supabase/client";
 
 interface AiThreadBannerProps {
   conversationId: string;
@@ -19,6 +20,11 @@ interface AiThreadBannerProps {
   assignedAgentId?: string | null;
   /** The acting agent — "Take over" assigns the thread to them. */
   currentUserId?: string | null;
+  /** Changes whenever a new message lands in the open thread. The banner
+   *  re-reads the bot state from the database on each change, so a
+   *  handoff shows up (with Resume AI) even if the conversation's own
+   *  realtime UPDATE was missed. */
+  refreshKey?: string | null;
   /** Called after a successful toggle so the parent can patch its local
    *  conversation state (the realtime UPDATE also arrives, but this keeps
    *  the banner instant). */
@@ -42,6 +48,7 @@ export function AiThreadBanner({
   handoffSummary,
   assignedAgentId,
   currentUserId,
+  refreshKey,
   onChange,
 }: AiThreadBannerProps) {
   const t = useTranslations("Inbox.aiBanner");
@@ -53,6 +60,40 @@ export function AiThreadBanner({
   // state via realtime) changes.
   const [paused, setPaused] = useState(disabled);
   useEffect(() => setPaused(disabled), [conversationId, disabled]);
+  // Handoff note read back from the database; the prop may be stale when
+  // the handoff happened while this thread was open.
+  const [freshSummary, setFreshSummary] = useState<string | null>(null);
+  useEffect(() => setFreshSummary(null), [conversationId]);
+
+  // Re-read the bot state whenever a new message arrives in this thread.
+  // A handoff always posts a message (the notice to the customer), so
+  // this catches it even when the conversation UPDATE event was missed.
+  useEffect(() => {
+    if (!refreshKey) return;
+    let alive = true;
+    createClient()
+      .from("conversations")
+      .select("ai_autoreply_disabled, assigned_agent_id, ai_handoff_summary")
+      .eq("id", conversationId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!alive || !data) return;
+        const nowPaused = !!data.ai_autoreply_disabled;
+        setPaused(nowPaused);
+        setFreshSummary(data.ai_handoff_summary ?? null);
+        onChange?.({
+          ai_autoreply_disabled: nowPaused,
+          assigned_agent_id: data.assigned_agent_id ?? null,
+        });
+      });
+    return () => {
+      alive = false;
+    };
+    // onChange is a fresh closure each parent render; re-running on it
+    // would refetch on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, refreshKey]);
+  const summary = freshSummary ?? handoffSummary;
 
   useEffect(() => {
     if (!accountId) return;
@@ -109,9 +150,9 @@ export function AiThreadBanner({
       <Banner tone="muted">
         <div className="min-w-0 flex-1">
           <p className="font-medium text-foreground">{t("pausedTitle")}</p>
-          {handoffSummary && (
-            <p className="truncate text-muted-foreground" title={handoffSummary}>
-              {handoffSummary}
+          {summary && (
+            <p className="truncate text-muted-foreground" title={summary}>
+              {summary}
             </p>
           )}
         </div>
