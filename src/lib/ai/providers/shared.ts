@@ -106,9 +106,75 @@ export function mergeConsecutive(messages: ChatMessage[]): ChatMessage[] {
     const last = out[out.length - 1]
     if (last && last.role === m.role) {
       last.content = `${last.content}\n\n${m.content}`
+      if (m.images && m.images.length > 0) {
+        last.images = [...(last.images ?? []), ...m.images]
+      }
     } else {
-      out.push({ role: m.role, content: m.content })
+      const next: ChatMessage = { role: m.role, content: m.content }
+      if (m.images && m.images.length > 0) next.images = [...m.images]
+      out.push(next)
     }
   }
   return out
+}
+
+/**
+ * Chat-Completions wire shape for one turn (OpenAI and OpenAI-compatible
+ * providers such as Gemini). A turn with images becomes a content-part
+ * array; a plain turn stays a string.
+ */
+export function toOpenAiMessage(m: ChatMessage): {
+  role: 'user' | 'assistant'
+  content:
+    | string
+    | (
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      )[]
+} {
+  if (!m.images || m.images.length === 0) {
+    return { role: m.role, content: m.content }
+  }
+  return {
+    role: m.role,
+    content: [
+      { type: 'text', text: m.content },
+      ...m.images.map((img) => ({
+        type: 'image_url' as const,
+        image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+      })),
+    ],
+  }
+}
+
+/** Anthropic Messages wire shape for one turn (images before the text). */
+export function toAnthropicMessage(m: ChatMessage): {
+  role: 'user' | 'assistant'
+  content:
+    | string
+    | (
+        | { type: 'text'; text: string }
+        | {
+            type: 'image'
+            source: { type: 'base64'; media_type: string; data: string }
+          }
+      )[]
+} {
+  if (!m.images || m.images.length === 0) {
+    return { role: m.role, content: m.content }
+  }
+  return {
+    role: m.role,
+    content: [
+      ...m.images.map((img) => ({
+        type: 'image' as const,
+        source: {
+          type: 'base64' as const,
+          media_type: img.mimeType,
+          data: img.base64,
+        },
+      })),
+      { type: 'text', text: m.content },
+    ],
+  }
 }

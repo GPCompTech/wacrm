@@ -24,6 +24,7 @@ import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { isBusinessReplyId } from '@/lib/ai/businesses'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -948,7 +949,15 @@ async function processMessage(
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  //
+  // Two non-text inbounds also reach it: a tap on one of the bot's own
+  // "which business?" buttons, and an image (with or without a caption),
+  // which a vision model can read.
+  const isImage = message.type === 'image' && !!message.image?.id
+  const aiMayAnswer = interactiveReplyId
+    ? isBusinessReplyId(interactiveReplyId)
+    : !!inboundText.trim() || isImage
+  if (!contentConsumed && aiMayAnswer) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,
@@ -957,6 +966,8 @@ async function processMessage(
       // Lets the bot show "typing…" (and mark the message read) while
       // the reply is generated.
       inboundMessageId: message.id,
+      interactiveReplyId,
+      inboundImageMediaId: isImage ? message.image!.id : null,
     })
   }
 

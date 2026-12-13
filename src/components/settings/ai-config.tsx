@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/select';
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
+import { AiBusinessesCard, type BusinessRow } from './ai-businesses';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
@@ -56,6 +57,7 @@ export function AiConfig() {
   const t = useTranslations('Settings.aiConfig');
 
   const [loading, setLoading] = useState(true);
+  const [businesses, setBusinesses] = useState<BusinessRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -521,9 +523,16 @@ export function AiConfig() {
           </CardContent>
         </Card>
 
+        <AiBusinessesCard
+          accountId={accountId}
+          canEdit={canEdit}
+          onBusinessesChange={setBusinesses}
+        />
+
         <AiKnowledgeCard
           accountId={accountId}
           canEdit={canEdit}
+          businesses={businesses}
           hasEmbeddingsKey={
             embeddingsKeyEdited
               ? embeddingsKey.trim().length > 0

@@ -1319,3 +1319,43 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     expect(h.state.firstInboundClaims).toBe(0)
   })
 })
+
+describe('inbound webhook: AI business choice and images', () => {
+  it('passes a tap on an AI business button to the AI auto-reply', async () => {
+    await runWebhook({
+      id: 'wamid.BIZ1',
+      from: '15551230000',
+      timestamp: '1700000000',
+      type: 'interactive',
+      interactive: {
+        type: 'button_reply',
+        button_reply: { id: 'ai_business:biz-1', title: 'GPCompTech' },
+      },
+    })
+
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inboundMessageId: 'wamid.BIZ1',
+        interactiveReplyId: 'ai_business:biz-1',
+        inboundImageMediaId: null,
+      }),
+    )
+  })
+
+  it('passes an image without a caption to the AI auto-reply', async () => {
+    await runWebhook({
+      id: 'wamid.IMG1',
+      from: '15551230000',
+      timestamp: '1700000000',
+      type: 'image',
+      image: { id: 'media-77', mime_type: 'image/jpeg' },
+    })
+
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inboundMessageId: 'wamid.IMG1',
+        inboundImageMediaId: 'media-77',
+      }),
+    )
+  })
+})

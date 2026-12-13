@@ -8,9 +8,14 @@ const h = vi.hoisted(() => ({
   retrieveKnowledge: vi.fn(),
   generateReply: vi.fn(),
   engineSendText: vi.fn(),
+  engineSendInteractiveButtons: vi.fn(),
+  engineSendInteractiveList: vi.fn(),
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
+  getMediaUrl: vi.fn(),
+  downloadMedia: vi.fn(),
   state: {
+    businesses: [] as Record<string, unknown>[],
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
     claim: true as boolean,
@@ -27,10 +32,14 @@ vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
+  engineSendInteractiveButtons: h.engineSendInteractiveButtons,
+  engineSendInteractiveList: h.engineSendInteractiveList,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   sendTypingIndicator: h.sendTypingIndicator,
+  getMediaUrl: h.getMediaUrl,
+  downloadMedia: h.downloadMedia,
 }))
 vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
@@ -43,6 +52,16 @@ vi.mock('./admin-client', () => ({
           in: () => chain,
           limit: () =>
             Promise.resolve({ data: h.state.autoResponders, error: null }),
+        }
+        return chain
+      }
+      if (table === 'ai_businesses') {
+        // .select().eq().eq().order().order() → active businesses
+        const result = Promise.resolve({ data: h.state.businesses, error: null })
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          order: () => Object.assign(result, { order: () => result }),
         }
         return chain
       }
@@ -113,6 +132,8 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  h.state.businesses = []
   h.state.conv = {
     assigned_agent_id: null,
     ai_autoreply_disabled: false,
@@ -129,6 +150,8 @@ beforeEach(() => {
   h.retrieveKnowledge.mockResolvedValue([])
   h.generateReply.mockResolvedValue({ text: 'Hello!', handoff: false })
   h.engineSendText.mockResolvedValue({ whatsapp_message_id: 'm1' })
+  h.engineSendInteractiveButtons.mockResolvedValue({ whatsapp_message_id: 'm2' })
+  h.engineSendInteractiveList.mockResolvedValue({ whatsapp_message_id: 'm3' })
   h.loadAccountMetaCredentials.mockResolvedValue({
     phoneNumberId: 'pn-1',
     accessToken: 'tok',
@@ -350,5 +373,141 @@ describe('dispatchInboundToAiReply — handoff', () => {
     expect(pause?.isNull).toEqual([])
     expect(assign?.payload).toEqual({ assigned_agent_id: 'agent-7' })
     expect(assign?.isNull).toEqual(['assigned_agent_id'])
+  })
+})
+
+const CBSE = {
+  id: 'biz-cbse',
+  name: 'CBSEMadeEasy',
+  button_label: 'CBSEMadeEasy',
+  description: 'CBSE study material',
+  instructions: 'Class 10 bundle is Rs 499.',
+}
+const GPC = {
+  id: 'biz-gpc',
+  name: 'GPCompTech',
+  button_label: 'GPCompTech',
+  description: 'IT services',
+  instructions: 'We build websites.',
+}
+
+describe('dispatchInboundToAiReply — several businesses', () => {
+  beforeEach(() => {
+    h.state.businesses = [CBSE, GPC]
+    h.state.conv = { ...h.state.conv, ai_business_id: null }
+  })
+
+  it('asks with a button per business when it cannot tell', async () => {
+    h.generateReply.mockResolvedValueOnce({ text: '0', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(1) // the classifier only
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.state.rpcCalls).toHaveLength(1) // the picker uses a reply slot
+    expect(h.engineSendInteractiveButtons).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: 'conv-1',
+        buttons: [
+          { id: 'ai_business:biz-cbse', title: 'CBSEMadeEasy' },
+          { id: 'ai_business:biz-gpc', title: 'GPCompTech' },
+        ],
+      }),
+    )
+  })
+
+  it('answers for the business the classifier recognised, and remembers it', async () => {
+    h.generateReply
+      .mockResolvedValueOnce({ text: '1', handoff: false })
+      .mockResolvedValueOnce({ text: 'Class 10 is Rs 499.', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
+    expect(h.retrieveKnowledge).toHaveBeenCalledWith(
+      expect.anything(), 'acct-1', expect.anything(), 'hi', 5, 'biz-cbse',
+    )
+    const systemPrompt = h.generateReply.mock.calls[1][0].systemPrompt as string
+    expect(systemPrompt).toContain('Class 10 bundle is Rs 499.')
+    expect(systemPrompt).not.toContain('We build websites.')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Class 10 is Rs 499.' }),
+    )
+  })
+
+  it('skips the classifier once the conversation has a business', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(1)
+    const systemPrompt = h.generateReply.mock.calls[0][0].systemPrompt as string
+    expect(systemPrompt).toContain('We build websites.')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Hello!' }),
+    )
+  })
+
+  it('takes a business-button tap as the choice', async () => {
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      interactiveReplyId: 'ai_business:biz-gpc',
+    })
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-gpc' })
+    expect(h.generateReply).toHaveBeenCalledTimes(1) // no classifier
+    const call = h.generateReply.mock.calls[0][0]
+    expect(call.systemPrompt).toContain('We build websites.')
+    expect(call.messages.at(-1)).toEqual({
+      role: 'user',
+      content: "I'd like to know about GPCompTech.",
+    })
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores taps on buttons that are not ours', async () => {
+    await dispatchInboundToAiReply({ ...ARGS, interactiveReplyId: 'flow:yes' })
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('switches business when the model asks to, then answers for the new one', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-cbse' }
+    h.generateReply
+      .mockResolvedValueOnce({ text: '[[SWITCH:2]]', handoff: false })
+      .mockResolvedValueOnce({ text: 'We build websites!', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-gpc' })
+    expect(h.generateReply).toHaveBeenCalledTimes(2)
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'We build websites!' }),
+    )
+  })
+
+  it('uses the only business without asking', async () => {
+    h.state.businesses = [CBSE]
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(1)
+    expect(h.engineSendInteractiveButtons).not.toHaveBeenCalled()
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
+  })
+
+  it('shows the inbound image to the model, and retries without it on failure', async () => {
+    h.getMediaUrl.mockResolvedValue({
+      url: 'https://cdn.example/img',
+      mimeType: 'image/jpeg',
+      fileSize: 10,
+    })
+    h.downloadMedia.mockResolvedValue({
+      buffer: Buffer.from('jpeg-bytes'),
+      contentType: 'image/jpeg',
+    })
+    h.generateReply
+      .mockRejectedValueOnce(new Error('model has no vision'))
+      .mockResolvedValueOnce({ text: '1', handoff: false })
+      .mockResolvedValueOnce({ text: 'That is our Class 10 bundle.', handoff: false })
+    await dispatchInboundToAiReply({ ...ARGS, inboundImageMediaId: 'media-1' })
+    const first = h.generateReply.mock.calls[0][0]
+    expect(first.messages.at(-1).images).toEqual([
+      { mimeType: 'image/jpeg', base64: Buffer.from('jpeg-bytes').toString('base64') },
+    ])
+    const retry = h.generateReply.mock.calls[1][0]
+    expect(retry.messages.at(-1).images).toBeUndefined()
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'That is our Class 10 bundle.' }),
+    )
   })
 })

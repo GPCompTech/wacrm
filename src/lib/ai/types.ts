@@ -33,10 +33,22 @@ export interface AiConfig {
   embeddingsApiKey: string | null
 }
 
+/** An image attached to a conversation turn (sent to vision models). */
+export interface ChatImage {
+  /** e.g. `image/jpeg`. */
+  mimeType: string
+  /** Raw bytes, base64-encoded (no `data:` prefix). */
+  base64: string
+}
+
 /** A single conversation turn in the shape both providers accept. */
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
+  /** Images the customer sent in this turn. Only ever set on `user`
+   *  turns, and only by the auto-reply bot for the message it is
+   *  answering. */
+  images?: ChatImage[]
 }
 
 /**

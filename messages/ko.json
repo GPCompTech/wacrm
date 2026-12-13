@@ -2253,6 +2253,37 @@
       "baseUrlHint": "OpenAI 호환 API의 기본 URL입니다. 예: https://api.groq.com/openai/v1. /chat/completions 경로는 직접 입력하지 않는 경우 자동으로 추가됩니다.",
       "missingBaseUrl": "OpenAI 호환 API의 기본 URL을 입력하세요."
     },
+    "aiBusinesses": {
+      "title": "Businesses on this number",
+      "description": "Use one WhatsApp number for several businesses or websites. When a customer writes, the AI works out which business they mean from their message or image and answers from that business's instructions and knowledge documents. If it can't tell, it greets them and asks with a button for each business.",
+      "loading": "Loading businesses…",
+      "none": "No businesses added. The AI answers every chat with the instructions above and all knowledge documents.",
+      "inactive": "off",
+      "buttonShows": "Button: {label}",
+      "edit": "Edit business",
+      "delete": "Delete business",
+      "name": "Business name",
+      "namePlaceholder": "e.g. CBSEMadeEasy",
+      "buttonLabel": "Button label (max 20 characters)",
+      "buttonLabelPlaceholder": "Defaults to the name",
+      "about": "What this business does",
+      "aboutPlaceholder": "e.g. Digital CBSE study material (PDF) for classes 6–12: notes, previous years' papers, practice papers. Website cbsemadeeasy.gpcomptech.com",
+      "aboutHelp": "Used to recognise which business a customer is asking about. Mention products, services and typical words customers use.",
+      "instructions": "Instructions for this business",
+      "instructionsPlaceholder": "Prices, links, rules and when to hand off to a human, for this business only. They are added to the general instructions above.",
+      "active": "Active",
+      "cancel": "Cancel",
+      "save": "Save business",
+      "add": "Add business",
+      "nameRequired": "Enter a business name",
+      "buttonLabelTooLong": "The button label can be at most 20 characters",
+      "saved": "Business saved",
+      "saveFailed": "Failed to save the business",
+      "deleted": "Business deleted",
+      "deleteFailed": "Failed to delete the business",
+      "loadFailed": "Failed to load businesses",
+      "confirmDelete": "Delete {name}? Its knowledge documents stay, shared by all businesses."
+    },
     "aiKnowledge": {
       "loadFailed": "지식베이스를 불러오지 못했습니다",
       "openFailed": "문서를 열지 못했습니다",
@@ -2282,7 +2313,9 @@
       "reindexTooltip": "모든 문서를 다시 임베딩합니다 (예: 임베딩 키 추가 후)",
       "editDoc": "수정",
       "deleteDoc": "삭제",
-      "loading": "불러오는 중…"
+      "loading": "불러오는 중…",
+      "business": "Business",
+      "sharedByAll": "All businesses (shared)"
     },
     "quickReplies": {
       "nameRequired": "빠른 답장의 이름을 입력하세요.",
@@ -2935,6 +2968,17 @@
         "savedIndexFailed": "저장되었지만 의미 기반 색인에 실패했습니다({message}). 키워드 검색은 계속 작동합니다. 재색인을 사용해 다시 시도하세요.",
         "savedNotIndexed": "저장되었지만 색인에 실패했습니다({message}). 아직 문서를 검색할 수 없습니다. 재색인을 사용해 다시 시도하세요.",
         "savedKeywordOnly": "키워드 검색만으로 저장되었습니다 — 임베딩 키를 복호화할 수 없습니다(ENCRYPTION_KEY를 확인한 후 키를 다시 입력하세요)."
+      },
+      "businesses": {
+        "loadFailed": "Failed to load businesses",
+        "saveFailed": "Failed to save the business",
+        "deleteFailed": "Failed to delete the business",
+        "invalidBody": "Invalid request body",
+        "nameInvalid": "name is required (at most 60 characters)",
+        "buttonLabelInvalid": "button_label can be at most 20 characters",
+        "descriptionTooLong": "description is too long (at most 2000 characters)",
+        "instructionsTooLong": "instructions are too long (at most 8000 characters)",
+        "nothingToUpdate": "Nothing to update"
       }
     },
     "automations": {

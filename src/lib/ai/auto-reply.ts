@@ -9,9 +9,29 @@ import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
 import {
   engineSendText,
+  engineSendInteractiveButtons,
+  engineSendInteractiveList,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
-import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import {
+  sendTypingIndicator,
+  getMediaUrl,
+  downloadMedia,
+} from '@/lib/whatsapp/meta-api'
+import {
+  AI_BUSINESS_PICKER_TEXT,
+  buildBusinessInstructions,
+  buildClassifierPrompt,
+  businessFromReplyId,
+  classifierMessages,
+  combineInstructions,
+  loadActiveBusinesses,
+  parseClassification,
+  parseSwitch,
+  pickerOptions,
+  type AiBusiness,
+} from './businesses'
+import type { AiConfig, ChatImage, ChatMessage, GenerateResult } from './types'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 /** Sent to the customer when the AI hands a conversation to a human. */
@@ -30,7 +50,16 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
+  /** Id of the button / list row the customer tapped, when the inbound
+   *  is a tap. Only the business-choice buttons reach the bot. */
+  interactiveReplyId?: string | null
+  /** Meta media id of an image the customer sent in this inbound. The
+   *  bot downloads it and shows it to the model (vision). */
+  inboundImageMediaId?: string | null
 }
+
+/** Largest image (bytes) we pass to the model. */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 /**
  * AI auto-reply for a freshly-arrived inbound message.
@@ -60,6 +89,8 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    interactiveReplyId,
+    inboundImageMediaId,
   } = args
 
   try {
@@ -87,7 +118,9 @@ export async function dispatchInboundToAiReply(
 
     const { data: conv, error: convErr } = await db
       .from('conversations')
-      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
+      .select(
+        'assigned_agent_id, ai_autoreply_disabled, ai_reply_count, ai_business_id',
+      )
       .eq('id', conversationId)
       .maybeSingle()
     if (convErr || !conv) return
@@ -98,6 +131,21 @@ export async function dispatchInboundToAiReply(
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
 
     const messages = await buildConversationContext(db, conversationId)
+
+    // Several businesses on one number: which one is this about? A tap
+    // on one of our choice buttons answers it outright.
+    const businesses = await loadActiveBusinesses(db, accountId)
+    let business: AiBusiness | null =
+      businesses.find((b) => b.id === conv.ai_business_id) ?? null
+    const tapped = businessFromReplyId(interactiveReplyId, businesses)
+    if (tapped) {
+      business = tapped
+      messages.push({ role: 'user', content: `I'd like to know about ${tapped.name}.` })
+      await saveBusiness(db, conversationId, tapped.id)
+    } else if (interactiveReplyId) {
+      return // a tap on something else — not ours to answer
+    }
+
     if (messages.length === 0) return
 
     // Account-wide throttle on the shared BYO key. The per-conversation
@@ -126,39 +174,72 @@ export async function dispatchInboundToAiReply(
       await showTypingIndicator(db, accountId, inboundMessageId)
     }
 
-    // Ground the reply in the account's knowledge base (best-effort).
-    const knowledge = await retrieveKnowledge(
-      db,
-      accountId,
-      config,
-      latestUserMessage(messages),
-    )
+    // Let a vision model see the image the customer just sent.
+    if (inboundImageMediaId) {
+      const image = await loadInboundImage(db, accountId, inboundImageMediaId)
+      if (image) attachImageToLastUserTurn(messages, image)
+    }
 
-    const systemPrompt = buildSystemPrompt({
-      userPrompt: config.systemPrompt,
-      mode: 'auto_reply',
-      knowledge,
-    })
+    const logUsage = (usage: GenerateResult['usage']) => {
+      // Fire-and-forget so it never adds latency to the customer-facing
+      // send: `logAiUsage` swallows its own errors, so the floating
+      // promise can't reject. Logged whatever the outcome — the provider
+      // call happened either way.
+      void logAiUsage(db, {
+        accountId,
+        conversationId,
+        mode: 'auto_reply',
+        provider: config.provider,
+        model: config.model,
+        usage,
+      })
+    }
 
-    const { text, handoff, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    })
+    if (businesses.length > 0 && !business) {
+      if (businesses.length === 1) {
+        business = businesses[0]
+      } else {
+        business = await classifyBusiness(config, businesses, messages, logUsage)
+      }
+      if (business) {
+        await saveBusiness(db, conversationId, business.id)
+      } else {
+        // Still unclear (e.g. just "hi"): greet and ask with buttons.
+        if (
+          inboundMessageId &&
+          (await hasNewerInbound(db, conversationId, inboundMessageId))
+        ) {
+          return
+        }
+        if (!(await claimReplySlot(db, conversationId, config))) return
+        await sendBusinessPicker({
+          accountId,
+          userId: configOwnerUserId,
+          conversationId,
+          contactId,
+          businesses,
+        })
+        return
+      }
+    }
 
-    // Record token spend on the account's BYO key. Fire-and-forget so it
-    // never adds latency to the customer-facing send: `logAiUsage`
-    // swallows its own errors, so the floating promise can't reject.
-    // Logged regardless of handoff — the provider call happened either
-    // way.
-    void logAiUsage(db, {
-      accountId,
-      conversationId,
-      mode: 'auto_reply',
-      provider: config.provider,
-      model: config.model,
-      usage,
-    })
+    let result = await answerFor(business)
+    let text = result.text
+    let handoff = result.handoff
+
+    // The customer moved on to another business on this number: switch
+    // the conversation over and answer again, once, for that business.
+    if (business && businesses.length > 1) {
+      const sw = parseSwitch(text, businesses)
+      text = sw.text
+      if (sw.target && sw.target.id !== business.id) {
+        business = sw.target
+        await saveBusiness(db, conversationId, business.id)
+        result = await answerFor(business)
+        handoff = result.handoff
+        text = parseSwitch(result.text, businesses).text
+      }
+    }
 
     if (handoff || !text) {
       // The model can't (or shouldn't) answer — stop auto-replying on
@@ -209,27 +290,7 @@ export async function dispatchInboundToAiReply(
       return
     }
 
-    // Atomically claim a reply slot: the cap check + increment happen in
-    // one UPDATE, so concurrent inbounds can never overshoot the cap. If
-    // another inbound just took the last slot, `claimed` is false and we
-    // skip the send. (We consume a slot slightly before the send lands —
-    // fail-safe: under-reply rather than over-reply.)
-    const { data: claimed, error: claimErr } = await db.rpc(
-      'claim_ai_reply_slot',
-      {
-        conversation_id: conversationId,
-        max_replies: config.autoReplyMaxPerConversation,
-      },
-    )
-    if (claimErr) {
-      // A real error here (vs. losing the cap race) is almost always a
-      // deploy issue — e.g. `claim_ai_reply_slot` not EXECUTE-able by the
-      // service role, or the migration not applied. Log it loudly: a
-      // silent return makes "auto-reply never fires" undiagnosable.
-      console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
-      return
-    }
-    if (claimed !== true) return
+    if (!(await claimReplySlot(db, conversationId, config))) return
 
     await engineSendText({
       accountId,
@@ -239,9 +300,195 @@ export async function dispatchInboundToAiReply(
       text,
       aiGenerated: true,
     })
+
+    /** Retrieve knowledge for `forBusiness` and generate one reply. */
+    async function answerFor(forBusiness: AiBusiness | null): Promise<GenerateResult> {
+      // Ground the reply in the knowledge base (best-effort): that
+      // business's documents plus the shared ones.
+      const knowledge = await retrieveKnowledge(
+        db,
+        accountId,
+        config!,
+        latestUserMessage(messages),
+        5,
+        forBusiness?.id ?? null,
+      )
+
+      const systemPrompt = buildSystemPrompt({
+        userPrompt: forBusiness
+          ? combineInstructions(
+              config!.systemPrompt,
+              buildBusinessInstructions(forBusiness, businesses),
+            )
+          : config!.systemPrompt,
+        mode: 'auto_reply',
+        knowledge,
+      })
+
+      const generated = await generateWithImageFallback(
+        config!,
+        systemPrompt,
+        messages,
+      )
+      logUsage(generated.usage)
+      return generated
+    }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
+}
+
+/**
+ * Atomically claim a reply slot: the cap check + increment happen in one
+ * UPDATE, so concurrent inbounds can never overshoot the cap. If another
+ * inbound just took the last slot, the claim fails and we skip the send.
+ * (We consume a slot slightly before the send lands — fail-safe:
+ * under-reply rather than over-reply.)
+ */
+async function claimReplySlot(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+  config: AiConfig,
+): Promise<boolean> {
+  const { data: claimed, error: claimErr } = await db.rpc(
+    'claim_ai_reply_slot',
+    {
+      conversation_id: conversationId,
+      max_replies: config.autoReplyMaxPerConversation,
+    },
+  )
+  if (claimErr) {
+    // A real error here (vs. losing the cap race) is almost always a
+    // deploy issue — e.g. `claim_ai_reply_slot` not EXECUTE-able by the
+    // service role, or the migration not applied. Log it loudly: a
+    // silent return makes "auto-reply never fires" undiagnosable.
+    console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
+    return false
+  }
+  return claimed === true
+}
+
+async function saveBusiness(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+  businessId: string,
+): Promise<void> {
+  const { error } = await db
+    .from('conversations')
+    .update({ ai_business_id: businessId })
+    .eq('id', conversationId)
+  if (error) console.error('[ai auto-reply] saving the business failed:', error)
+}
+
+/**
+ * Ask the model which business the conversation is about. Null when it
+ * can't tell, or when the call fails (we then ask the customer).
+ */
+async function classifyBusiness(
+  config: AiConfig,
+  businesses: AiBusiness[],
+  messages: ChatMessage[],
+  logUsage: (usage: GenerateResult['usage']) => void,
+): Promise<AiBusiness | null> {
+  try {
+    const result = await generateWithImageFallback(
+      config,
+      buildClassifierPrompt(businesses),
+      classifierMessages(messages),
+    )
+    logUsage(result.usage)
+    return parseClassification(result.text, businesses)
+  } catch (err) {
+    console.warn('[ai auto-reply] business classification failed:', err)
+    return null
+  }
+}
+
+/**
+ * Generate, and if a call that carries an image fails (a model without
+ * vision, an image the provider refuses), try once more without it.
+ */
+async function generateWithImageFallback(
+  config: AiConfig,
+  systemPrompt: string,
+  messages: ChatMessage[],
+): Promise<GenerateResult> {
+  try {
+    return await generateReply({ config, systemPrompt, messages })
+  } catch (err) {
+    if (!messages.some((m) => m.images && m.images.length > 0)) throw err
+    console.warn('[ai auto-reply] call with image failed, retrying without it:', err)
+    return generateReply({
+      config,
+      systemPrompt,
+      messages: messages.map(({ role, content }) => ({ role, content })),
+    })
+  }
+}
+
+/** Greet and ask which business, with one button (or list row) each. */
+async function sendBusinessPicker(args: {
+  accountId: string
+  userId: string
+  conversationId: string
+  contactId: string
+  businesses: AiBusiness[]
+}): Promise<void> {
+  const { businesses, ...target } = args
+  const options = pickerOptions(businesses)
+  try {
+    if (options.kind === 'buttons') {
+      await engineSendInteractiveButtons({
+        ...target,
+        bodyText: AI_BUSINESS_PICKER_TEXT,
+        buttons: options.buttons,
+      })
+    } else {
+      await engineSendInteractiveList({
+        ...target,
+        bodyText: AI_BUSINESS_PICKER_TEXT,
+        buttonLabel: 'Choose',
+        sections: [{ title: 'Choose one', rows: options.rows }],
+      })
+    }
+  } catch (err) {
+    console.error('[ai auto-reply] business picker failed:', err)
+  }
+}
+
+/** Download the customer's image from Meta for the model. Null (and a
+ *  warning) on any failure, or when it is too big or not an image. */
+async function loadInboundImage(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
+  mediaId: string,
+): Promise<ChatImage | null> {
+  try {
+    const { accessToken } = await loadAccountMetaCredentials(db, accountId)
+    const info = await getMediaUrl({ mediaId, accessToken })
+    if (info.fileSize !== null && info.fileSize > MAX_IMAGE_BYTES) return null
+    const { buffer, contentType } = await downloadMedia({
+      downloadUrl: info.url,
+      accessToken,
+    })
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) return null
+    const mimeType = (info.mimeType || contentType).split(';')[0].trim()
+    if (!mimeType.startsWith('image/')) return null
+    return { mimeType, base64: buffer.toString('base64') }
+  } catch (err) {
+    console.warn('[ai auto-reply] could not load the inbound image:', err)
+    return null
+  }
+}
+
+function attachImageToLastUserTurn(messages: ChatMessage[], image: ChatImage): void {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      messages[i] = { ...messages[i], images: [image] }
+      return
+    }
+  }
+  messages.push({ role: 'user', content: '[Image]', images: [image] })
 }
 
 async function hasNewerInbound(

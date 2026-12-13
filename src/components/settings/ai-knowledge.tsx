@@ -14,11 +14,23 @@ import {
   CardTitle,
   CardDescription,
 } from '@/components/ui/card';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useTranslations } from 'next-intl';
+
+// Radix Select can't use an empty-string value: this stands for "shared
+// by every business" (business_id null).
+const SHARED = '__shared__';
 
 interface DocSummary {
   id: string;
   title: string;
+  business_id: string | null;
   updated_at: string;
 }
 
@@ -29,16 +41,20 @@ export function AiKnowledgeCard({
   accountId,
   canEdit,
   hasEmbeddingsKey,
+  businesses = [],
 }: {
   accountId: string | null;
   canEdit: boolean;
   hasEmbeddingsKey: boolean;
+  /** Businesses sharing the number; documents can belong to one. */
+  businesses?: { id: string; name: string }[];
 }) {
   const [docs, setDocs] = useState<DocSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<EditTarget>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
+  const [businessId, setBusinessId] = useState<string>(SHARED);
   const [saving, setSaving] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const loadedAccountIdRef = useRef<string | null>(null);
@@ -68,6 +84,7 @@ export function AiKnowledgeCard({
     setEditing('new');
     setTitle('');
     setContent('');
+    setBusinessId(SHARED);
   };
 
   const openEdit = async (id: string) => {
@@ -81,6 +98,7 @@ export function AiKnowledgeCard({
       setEditing(id);
       setTitle(data.title ?? '');
       setContent(data.content ?? '');
+      setBusinessId(data.business_id ?? SHARED);
     } catch {
       toast.error(t('openFailed'));
     }
@@ -90,6 +108,7 @@ export function AiKnowledgeCard({
     setEditing(null);
     setTitle('');
     setContent('');
+    setBusinessId(SHARED);
   };
 
   const save = async () => {
@@ -105,7 +124,13 @@ export function AiKnowledgeCard({
         {
           method: isNew ? 'POST' : 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: title.trim(), content: content.trim() }),
+          body: JSON.stringify({
+            title: title.trim(),
+            content: content.trim(),
+            ...(businesses.length > 0 || businessId !== SHARED
+              ? { business_id: businessId === SHARED ? null : businessId }
+              : {}),
+          }),
         },
       );
       const data = await res.json();
@@ -210,6 +235,13 @@ export function AiKnowledgeCard({
                   >
                     <span className="min-w-0 truncate text-sm text-foreground">
                       {doc.title}
+                      {businesses.length > 0 && (
+                        <span className="ml-2 text-xs text-muted-foreground">
+                          ·{' '}
+                          {businesses.find((b) => b.id === doc.business_id)?.name ??
+                            t('sharedByAll')}
+                        </span>
+                      )}
                     </span>
                     {canEdit && (
                       <span className="flex shrink-0 gap-1">
@@ -250,6 +282,28 @@ export function AiKnowledgeCard({
                     disabled={saving}
                   />
                 </div>
+                {businesses.length > 0 && (
+                  <div className="space-y-2">
+                    <Label htmlFor="kb-business">{t('business')}</Label>
+                    <Select
+                      value={businessId}
+                      onValueChange={(v) => setBusinessId(v || SHARED)}
+                      disabled={saving}
+                    >
+                      <SelectTrigger id="kb-business">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={SHARED}>{t('sharedByAll')}</SelectItem>
+                        {businesses.map((b) => (
+                          <SelectItem key={b.id} value={b.id}>
+                            {b.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="space-y-2">
                   <Label htmlFor="kb-content">{t('editDocContent')}</Label>
                   <Textarea

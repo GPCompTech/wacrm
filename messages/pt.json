@@ -2253,6 +2253,37 @@
       "baseUrlHint": "URL base da API compatível com OpenAI, por exemplo https://api.groq.com/openai/v1. O caminho /chat/completions é adicionado automaticamente, a menos que você informe esse caminho.",
       "missingBaseUrl": "Informe a URL base da API compatível com OpenAI."
     },
+    "aiBusinesses": {
+      "title": "Businesses on this number",
+      "description": "Use one WhatsApp number for several businesses or websites. When a customer writes, the AI works out which business they mean from their message or image and answers from that business's instructions and knowledge documents. If it can't tell, it greets them and asks with a button for each business.",
+      "loading": "Loading businesses…",
+      "none": "No businesses added. The AI answers every chat with the instructions above and all knowledge documents.",
+      "inactive": "off",
+      "buttonShows": "Button: {label}",
+      "edit": "Edit business",
+      "delete": "Delete business",
+      "name": "Business name",
+      "namePlaceholder": "e.g. CBSEMadeEasy",
+      "buttonLabel": "Button label (max 20 characters)",
+      "buttonLabelPlaceholder": "Defaults to the name",
+      "about": "What this business does",
+      "aboutPlaceholder": "e.g. Digital CBSE study material (PDF) for classes 6–12: notes, previous years' papers, practice papers. Website cbsemadeeasy.gpcomptech.com",
+      "aboutHelp": "Used to recognise which business a customer is asking about. Mention products, services and typical words customers use.",
+      "instructions": "Instructions for this business",
+      "instructionsPlaceholder": "Prices, links, rules and when to hand off to a human, for this business only. They are added to the general instructions above.",
+      "active": "Active",
+      "cancel": "Cancel",
+      "save": "Save business",
+      "add": "Add business",
+      "nameRequired": "Enter a business name",
+      "buttonLabelTooLong": "The button label can be at most 20 characters",
+      "saved": "Business saved",
+      "saveFailed": "Failed to save the business",
+      "deleted": "Business deleted",
+      "deleteFailed": "Failed to delete the business",
+      "loadFailed": "Failed to load businesses",
+      "confirmDelete": "Delete {name}? Its knowledge documents stay, shared by all businesses."
+    },
     "aiKnowledge": {
       "loadFailed": "Falha ao carregar a base de conhecimento",
       "openFailed": "Falha ao abrir o documento",
@@ -2282,7 +2313,9 @@
       "reindexTooltip": "Gerar novamente os embeddings de todos os documentos (ex.: após adicionar uma chave de embeddings)",
       "editDoc": "Editar",
       "deleteDoc": "Excluir",
-      "loading": "Carregando…"
+      "loading": "Carregando…",
+      "business": "Business",
+      "sharedByAll": "All businesses (shared)"
     },
     "quickReplies": {
       "nameRequired": "Dê um nome à resposta rápida.",
@@ -2935,6 +2968,17 @@
         "savedIndexFailed": "Salvo, mas a indexação semântica falhou ({message}). A busca por palavras-chave continua funcionando; use Reindexar para tentar novamente.",
         "savedNotIndexed": "Salvo, mas a indexação falhou ({message}). O documento ainda não pode ser encontrado na busca; use Reindexar para tentar novamente.",
         "savedKeywordOnly": "Salvo apenas com busca por palavras-chave — não foi possível descriptografar sua chave de embeddings (verifique a ENCRYPTION_KEY e informe a chave novamente)."
+      },
+      "businesses": {
+        "loadFailed": "Failed to load businesses",
+        "saveFailed": "Failed to save the business",
+        "deleteFailed": "Failed to delete the business",
+        "invalidBody": "Invalid request body",
+        "nameInvalid": "name is required (at most 60 characters)",
+        "buttonLabelInvalid": "button_label can be at most 20 characters",
+        "descriptionTooLong": "description is too long (at most 2000 characters)",
+        "instructionsTooLong": "instructions are too long (at most 8000 characters)",
+        "nothingToUpdate": "Nothing to update"
       }
     },
     "automations": {

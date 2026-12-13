@@ -2,6 +2,7 @@ import { AiError, type ChatMessage, type ProviderResult } from '../types'
 import { MAX_OUTPUT_TOKENS } from '../defaults'
 import {
   mergeConsecutive,
+  toAnthropicMessage,
   normalizeUsage,
   providerHttpError,
   toNetworkError,
@@ -58,7 +59,7 @@ export async function generateAnthropic(args: ProviderArgs): Promise<ProviderRes
         model,
         system: systemPrompt,
         max_tokens: MAX_OUTPUT_TOKENS,
-        messages: normalizeForAnthropic(messages),
+        messages: normalizeForAnthropic(messages).map(toAnthropicMessage),
       }),
       signal: AbortSignal.timeout(timeoutMs),
     })

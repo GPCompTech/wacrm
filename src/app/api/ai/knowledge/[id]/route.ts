@@ -23,7 +23,7 @@ export async function GET(_request: Request, { params }: Params) {
     const { id } = await params
     const { data, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, title, content, updated_at')
+      .select('id, title, content, business_id, updated_at')
       .eq('account_id', accountId)
       .eq('id', id)
       .maybeSingle()
@@ -52,7 +52,14 @@ export async function PATCH(request: Request, { params }: Params) {
     const body = await request.json().catch(() => null)
     const title = typeof body?.title === 'string' ? body.title.trim() : undefined
     const content = typeof body?.content === 'string' ? body.content.trim() : undefined
-    if (title === undefined && content === undefined) {
+    // business_id: a business's id, or null for "shared by all".
+    const businessId =
+      body && 'business_id' in body
+        ? typeof body.business_id === 'string' && body.business_id
+          ? body.business_id
+          : null
+        : undefined
+    if (title === undefined && content === undefined && businessId === undefined) {
       return NextResponse.json({ error: t('ai.knowledge.nothingToUpdate') }, { status: 400 })
     }
     if (title !== undefined && !title) {
@@ -62,7 +69,8 @@ export async function PATCH(request: Request, { params }: Params) {
       return NextResponse.json({ error: t('ai.knowledge.contentEmpty') }, { status: 400 })
     }
 
-    const update: Record<string, string> = {}
+    const update: Record<string, string | null> = {}
+    if (businessId !== undefined) update.business_id = businessId
     if (title !== undefined) update.title = title
     if (content !== undefined) update.content = content
 

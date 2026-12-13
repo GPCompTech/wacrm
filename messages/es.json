@@ -2253,6 +2253,37 @@
       "baseUrlHint": "URL base de la API compatible con OpenAI, por ejemplo https://api.groq.com/openai/v1. /chat/completions se añade automáticamente, salvo que incluyas esa ruta.",
       "missingBaseUrl": "Introduce la URL base de la API compatible con OpenAI."
     },
+    "aiBusinesses": {
+      "title": "Businesses on this number",
+      "description": "Use one WhatsApp number for several businesses or websites. When a customer writes, the AI works out which business they mean from their message or image and answers from that business's instructions and knowledge documents. If it can't tell, it greets them and asks with a button for each business.",
+      "loading": "Loading businesses…",
+      "none": "No businesses added. The AI answers every chat with the instructions above and all knowledge documents.",
+      "inactive": "off",
+      "buttonShows": "Button: {label}",
+      "edit": "Edit business",
+      "delete": "Delete business",
+      "name": "Business name",
+      "namePlaceholder": "e.g. CBSEMadeEasy",
+      "buttonLabel": "Button label (max 20 characters)",
+      "buttonLabelPlaceholder": "Defaults to the name",
+      "about": "What this business does",
+      "aboutPlaceholder": "e.g. Digital CBSE study material (PDF) for classes 6–12: notes, previous years' papers, practice papers. Website cbsemadeeasy.gpcomptech.com",
+      "aboutHelp": "Used to recognise which business a customer is asking about. Mention products, services and typical words customers use.",
+      "instructions": "Instructions for this business",
+      "instructionsPlaceholder": "Prices, links, rules and when to hand off to a human, for this business only. They are added to the general instructions above.",
+      "active": "Active",
+      "cancel": "Cancel",
+      "save": "Save business",
+      "add": "Add business",
+      "nameRequired": "Enter a business name",
+      "buttonLabelTooLong": "The button label can be at most 20 characters",
+      "saved": "Business saved",
+      "saveFailed": "Failed to save the business",
+      "deleted": "Business deleted",
+      "deleteFailed": "Failed to delete the business",
+      "loadFailed": "Failed to load businesses",
+      "confirmDelete": "Delete {name}? Its knowledge documents stay, shared by all businesses."
+    },
     "aiKnowledge": {
       "loadFailed": "Error al cargar la base de conocimiento",
       "openFailed": "Error al abrir el documento",
@@ -2282,7 +2313,9 @@
       "reindexTooltip": "Volver a generar los embeddings de todos los documentos (p. ej. después de agregar una clave de embeddings)",
       "editDoc": "Editar",
       "deleteDoc": "Eliminar",
-      "loading": "Cargando…"
+      "loading": "Cargando…",
+      "business": "Business",
+      "sharedByAll": "All businesses (shared)"
     },
     "quickReplies": {
       "nameRequired": "Ponle un nombre a la respuesta rápida.",
@@ -2935,6 +2968,17 @@
         "savedIndexFailed": "Guardado, pero la indexación semántica falló ({message}). La búsqueda por palabras clave sigue funcionando; usa Reindexar para reintentar.",
         "savedNotIndexed": "Guardado, pero la indexación falló ({message}). El documento aún no aparece en las búsquedas; usa Reindexar para reintentar.",
         "savedKeywordOnly": "Guardado solo con búsqueda por palabras clave: no se pudo descifrar tu clave de embeddings (revisa ENCRYPTION_KEY y vuelve a ingresar la clave)."
+      },
+      "businesses": {
+        "loadFailed": "Failed to load businesses",
+        "saveFailed": "Failed to save the business",
+        "deleteFailed": "Failed to delete the business",
+        "invalidBody": "Invalid request body",
+        "nameInvalid": "name is required (at most 60 characters)",
+        "buttonLabelInvalid": "button_label can be at most 20 characters",
+        "descriptionTooLong": "description is too long (at most 2000 characters)",
+        "instructionsTooLong": "instructions are too long (at most 8000 characters)",
+        "nothingToUpdate": "Nothing to update"
       }
     },
     "automations": {
