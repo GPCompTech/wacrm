@@ -30,6 +30,25 @@ export const AI_BUSINESS_REPLY_PREFIX = 'ai_business:'
 export const AI_BUSINESS_PICKER_TEXT =
   'Hi! 👋 Thanks for messaging us. What would you like to know about? Please choose an option below.'
 
+/**
+ * Instruction for the turn right after the customer tapped a business
+ * button: welcome them and ask what they'd like to know (or answer the
+ * question they already asked) — never hand off for the tap itself.
+ */
+export function businessChosenNote(business: AiBusiness): string {
+  return (
+    `The customer has just chosen ${business.name} from our menu. ` +
+    'If they already asked a specific question earlier in this chat, answer it now for this business. ' +
+    `Otherwise welcome them to ${business.name} in one or two short lines and ask what they would like to know ` +
+    '(you may mention the main things this business offers). Do not hand off for this message.'
+  )
+}
+
+/** Fixed welcome used when the model gives nothing usable after a tap. */
+export function businessWelcomeText(business: AiBusiness): string {
+  return `Great! What would you like to know about ${business.name}? Please type your question.`
+}
+
 /** Meta allows at most 3 reply buttons; more businesses go in a list. */
 export const MAX_PICKER_BUTTONS = 3
 /** Meta allows at most 10 rows in an interactive list. */

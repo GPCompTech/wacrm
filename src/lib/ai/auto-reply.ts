@@ -20,6 +20,8 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import {
   AI_BUSINESS_PICKER_TEXT,
+  businessChosenNote,
+  businessWelcomeText,
   buildBusinessInstructions,
   buildClassifierPrompt,
   businessFromReplyId,
@@ -241,6 +243,14 @@ export async function dispatchInboundToAiReply(
       }
     }
 
+    // A fresh tap on a business button is never a reason to hand off:
+    // if the model bails (it has no question to answer yet), welcome the
+    // customer to that business and ask what they'd like to know.
+    if (tapped && business && (handoff || !text)) {
+      handoff = false
+      text = businessWelcomeText(business)
+    }
+
     if (handoff || !text) {
       // The model can't (or shouldn't) answer — stop auto-replying on
       // this thread and hand it to a human. We (a) pause the bot here
@@ -318,7 +328,14 @@ export async function dispatchInboundToAiReply(
         userPrompt: forBusiness
           ? combineInstructions(
               config!.systemPrompt,
-              buildBusinessInstructions(forBusiness, businesses),
+              [
+                buildBusinessInstructions(forBusiness, businesses),
+                tapped?.id === forBusiness.id
+                  ? businessChosenNote(forBusiness)
+                  : null,
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
             )
           : config!.systemPrompt,
         mode: 'auto_reply',

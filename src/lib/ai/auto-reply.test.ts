@@ -510,4 +510,21 @@ describe('dispatchInboundToAiReply — several businesses', () => {
       expect.objectContaining({ text: 'That is our Class 10 bundle.' }),
     )
   })
+
+  it('welcomes and asks after a tap instead of handing off', async () => {
+    h.generateReply.mockResolvedValueOnce({ text: '', handoff: true })
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      interactiveReplyId: 'ai_business:biz-gpc',
+    })
+    const systemPrompt = h.generateReply.mock.calls[0][0].systemPrompt as string
+    expect(systemPrompt).toContain('just chosen GPCompTech')
+    expect(h.state.updatePayload).not.toHaveProperty('ai_autoreply_disabled')
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Great! What would you like to know about GPCompTech? Please type your question.',
+      }),
+    )
+  })
 })
