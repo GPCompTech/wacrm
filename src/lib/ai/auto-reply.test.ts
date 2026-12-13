@@ -337,6 +337,9 @@ describe('dispatchInboundToAiReply — typing indicator (#527)', () => {
 
 describe('dispatchInboundToAiReply — handoff', () => {
   it('disables auto-reply, writes a summary, and tells the customer on handoff', async () => {
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Can I get a refund?' },
+    ])
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
     // Only the fixed handoff notice goes out — never model text.
@@ -355,6 +358,9 @@ describe('dispatchInboundToAiReply — handoff', () => {
 
   it('routes to the configured handoff agent on handoff', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Can I get a refund?' },
+    ])
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
     expect(h.state.updatePayload).toMatchObject({
@@ -365,6 +371,9 @@ describe('dispatchInboundToAiReply — handoff', () => {
 
   it('assigns the handoff agent only while the thread is still unassigned', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Can I get a refund?' },
+    ])
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
     const pause = h.state.updates.find((u) => 'ai_autoreply_disabled' in u.payload)
@@ -526,5 +535,45 @@ describe('dispatchInboundToAiReply — several businesses', () => {
         text: 'Great! What would you like to know about GPCompTech? Please type your question.',
       }),
     )
+  })
+
+  it('greets back instead of handing off on a bare greeting', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.generateReply.mockResolvedValueOnce({ text: '', handoff: true })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload ?? {}).not.toHaveProperty('ai_autoreply_disabled')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Hello! 👋 Welcome to GPCompTech. How can I help you today?',
+      }),
+    )
+  })
+
+  it('still hands off when a real question is beyond the model', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'what are the java course fees?' },
+    ])
+    h.generateReply.mockResolvedValueOnce({ text: '', handoff: true })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload).toMatchObject({ ai_autoreply_disabled: true })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: AI_HANDOFF_MESSAGE }),
+    )
+  })
+
+  it('leaves our own hand-off notices out of the model context', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: AI_HANDOFF_MESSAGE },
+      { role: 'user', content: 'hi' },
+    ])
+    await dispatchInboundToAiReply(ARGS)
+    const sent = h.generateReply.mock.calls[0][0].messages
+    expect(sent).toEqual([
+      { role: 'user', content: 'hello' },
+      { role: 'user', content: 'hi' },
+    ])
   })
 })

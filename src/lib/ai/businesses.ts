@@ -49,6 +49,26 @@ export function businessWelcomeText(business: AiBusiness): string {
   return `Great! What would you like to know about ${business.name}? Please type your question.`
 }
 
+/** Reply to a bare greeting when the model gives nothing usable. */
+export function businessGreetingText(business: AiBusiness): string {
+  return `Hello! 👋 Welcome to ${business.name}. How can I help you today?`
+}
+
+export const GENERIC_GREETING_TEXT = 'Hello! 👋 How can I help you today?'
+
+const GREETING_WORDS =
+  /^(h+i+|h+e+l+o+|h+e+y+|h+e+l+l+o+w*|hlo+|hai+|namast[e]+|namaskar(am)?|vanakkam|good\s+(morning|afternoon|evening|day)|gm|yo|hola|salaam|assalam(u)?\s*alaikum|ok|okay|thanks?|thank\s+you)(\s+(there|sir|madam|mam|team|all))?$/i
+
+/** True for a message that is only a greeting / pleasantry. */
+export function isGreeting(text: string): boolean {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > 0 && cleaned.length <= 40 && GREETING_WORDS.test(cleaned)
+}
+
 /** Meta allows at most 3 reply buttons; more businesses go in a list. */
 export const MAX_PICKER_BUTTONS = 3
 /** Meta allows at most 10 rows in an interactive list. */

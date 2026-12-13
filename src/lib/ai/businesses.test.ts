@@ -6,6 +6,7 @@ import {
   businessFromReplyId,
   combineInstructions,
   isBusinessReplyId,
+  isGreeting,
   parseClassification,
   parseSwitch,
   pickerOptions,
@@ -135,5 +136,18 @@ describe('image turns on the wire', () => {
         { role: 'user', content: 'b', images: [img] },
       ]),
     ).toEqual([{ role: 'user', content: 'a\n\nb', images: [img] }])
+  })
+})
+
+describe('isGreeting', () => {
+  it('spots bare greetings', () => {
+    for (const g of ['hi', 'Hii!!', 'Heloo', 'hello there', 'Hey', 'Namaste 🙏', 'good morning', 'hlo']) {
+      expect(isGreeting(g)).toBe(true)
+    }
+  })
+  it('ignores real questions', () => {
+    for (const q of ['hi, what is the price of class 10?', 'I need a human', 'java course fees', '']) {
+      expect(isGreeting(q)).toBe(false)
+    }
   })
 })

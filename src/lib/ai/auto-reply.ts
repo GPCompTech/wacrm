@@ -22,6 +22,9 @@ import {
   AI_BUSINESS_PICKER_TEXT,
   businessChosenNote,
   businessWelcomeText,
+  businessGreetingText,
+  GENERIC_GREETING_TEXT,
+  isGreeting,
   buildBusinessInstructions,
   buildClassifierPrompt,
   businessFromReplyId,
@@ -132,7 +135,11 @@ export async function dispatchInboundToAiReply(
     // below (this read can race a concurrent inbound).
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
 
-    const messages = await buildConversationContext(db, conversationId)
+    // Our own fixed hand-off notices carry no information, and a model
+    // that sees several of them tends to repeat the pattern — drop them.
+    const messages = (await buildConversationContext(db, conversationId)).filter(
+      (m) => !(m.role === 'assistant' && m.content === AI_HANDOFF_MESSAGE),
+    )
 
     // Several businesses on one number: which one is this about? A tap
     // on one of our choice buttons answers it outright.
@@ -249,6 +256,17 @@ export async function dispatchInboundToAiReply(
     if (tapped && business && (handoff || !text)) {
       handoff = false
       text = businessWelcomeText(business)
+    }
+
+    // Nor is a plain greeting ("hi", "hello"): greet back and ask how we
+    // can help, rather than pulling a human in for small talk.
+    if (
+      !tapped &&
+      (handoff || !text) &&
+      isGreeting(latestUserMessage(messages))
+    ) {
+      handoff = false
+      text = business ? businessGreetingText(business) : GENERIC_GREETING_TEXT
     }
 
     if (handoff || !text) {
