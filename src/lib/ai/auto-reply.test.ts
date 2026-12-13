@@ -557,7 +557,9 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     h.buildConversationContext.mockResolvedValue([
       { role: 'user', content: 'what are the java course fees?' },
     ])
-    h.generateReply.mockResolvedValueOnce({ text: '', handoff: true })
+    h.generateReply
+      .mockResolvedValueOnce({ text: '', handoff: true })
+      .mockResolvedValueOnce({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
     expect(h.state.updatePayload).toMatchObject({ ai_autoreply_disabled: true })
     expect(h.engineSendText).toHaveBeenCalledWith(
@@ -616,5 +618,23 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     await dispatchInboundToAiReply(ARGS)
     expect(h.engineSendInteractiveButtons).not.toHaveBeenCalled()
     expect(h.engineSendText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello!' }))
+  })
+
+  it('takes a second look before handing off a question the business details answer', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'what is this gpcomptech' },
+    ])
+    h.generateReply
+      .mockResolvedValueOnce({ text: '', handoff: true })
+      .mockResolvedValueOnce({ text: 'GPCompTech builds websites.', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(2)
+    const second = h.generateReply.mock.calls[1][0].systemPrompt as string
+    expect(second).toContain('Check before handing off')
+    expect(h.state.updatePayload ?? {}).not.toHaveProperty('ai_autoreply_disabled')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'GPCompTech builds websites.' }),
+    )
   })
 })

@@ -23,6 +23,7 @@ import {
   businessChosenNote,
   businessWelcomeText,
   businessGreetingText,
+  HANDOFF_SECOND_LOOK_NOTE,
   GENERIC_GREETING_TEXT,
   isGreeting,
   buildBusinessInstructions,
@@ -269,6 +270,23 @@ export async function dispatchInboundToAiReply(
       }
     }
 
+    // Weaker models hand off too eagerly. When the business details (or
+    // retrieved knowledge) may already hold the answer to a real
+    // question, take one more look before pulling in a human.
+    if (
+      handoff &&
+      !tapped &&
+      (business || result.knowledgeUsed) &&
+      !isGreeting(latestUserMessage(messages))
+    ) {
+      const second = await answerFor(business, HANDOFF_SECOND_LOOK_NOTE)
+      const parsed = parseSwitch(second.text, businesses)
+      if (!second.handoff && parsed.text) {
+        handoff = false
+        text = parsed.text
+      }
+    }
+
     // A fresh tap on a business button is never a reason to hand off:
     // if the model bails (it has no question to answer yet), welcome the
     // customer to that business and ask what they'd like to know.
@@ -349,7 +367,10 @@ export async function dispatchInboundToAiReply(
     })
 
     /** Retrieve knowledge for `forBusiness` and generate one reply. */
-    async function answerFor(forBusiness: AiBusiness | null): Promise<GenerateResult> {
+    async function answerFor(
+      forBusiness: AiBusiness | null,
+      extraNote: string | null = null,
+    ): Promise<GenerateResult & { knowledgeUsed: boolean }> {
       // Ground the reply in the knowledge base (best-effort): that
       // business's documents plus the shared ones.
       const knowledge = await retrieveKnowledge(
@@ -370,11 +391,12 @@ export async function dispatchInboundToAiReply(
                 tapped?.id === forBusiness.id
                   ? businessChosenNote(forBusiness)
                   : null,
+                extraNote,
               ]
                 .filter(Boolean)
                 .join('\n\n'),
             )
-          : config!.systemPrompt,
+          : combineInstructions(config!.systemPrompt, extraNote),
         mode: 'auto_reply',
         knowledge,
       })
@@ -385,7 +407,7 @@ export async function dispatchInboundToAiReply(
         messages,
       )
       logUsage(generated.usage)
-      return generated
+      return { ...generated, knowledgeUsed: knowledge.length > 0 }
     }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)

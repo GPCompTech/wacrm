@@ -49,6 +49,16 @@ export function businessWelcomeText(business: AiBusiness): string {
   return `Great! What would you like to know about ${business.name}? Please type your question.`
 }
 
+/**
+ * Extra instruction for a second look when the model wanted to hand off:
+ * answer if the business details already cover the question.
+ */
+export const HANDOFF_SECOND_LOOK_NOTE =
+  'Check before handing off: you were about to hand this message to a human. If the business details or the ' +
+  'knowledge base above already answer the customer\'s latest message — for example what the business is, what it ' +
+  'offers, its courses or services, links or contact details — answer it now. Hand off only if the answer is ' +
+  'really not there, or one of the hand-off cases applies.'
+
 /** Reply to a bare greeting when the model gives nothing usable. */
 export function businessGreetingText(business: AiBusiness): string {
   return `Hello! 👋 Welcome to ${business.name}. How can I help you today?`
@@ -191,6 +201,10 @@ export function buildBusinessInstructions(
   } else {
     parts.push(`This conversation is about ${business.name}.`)
   }
+  parts.push(
+    `Everything below about ${business.name} is verified information from the business. Use it to answer ` +
+      'questions such as what the business is, what it offers, links and contact details.',
+  )
   if (business.description.trim()) {
     parts.push(`About ${business.name}: ${business.description.trim()}`)
   }
