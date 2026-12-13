@@ -14,6 +14,10 @@ import {
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
+/** Sent to the customer when the AI hands a conversation to a human. */
+export const AI_HANDOFF_MESSAGE =
+  "Sure! I'll pass this to our team, someone will reply here shortly."
+
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
   accountId: string
@@ -180,6 +184,20 @@ export async function dispatchInboundToAiReply(
           .update({ assigned_agent_id: config.handoffAgentId })
           .eq('id', conversationId)
           .is('assigned_agent_id', null)
+      }
+      // Tell the customer a person is coming, so the thread doesn't just
+      // go silent. Best-effort: the handoff above has already happened.
+      try {
+        await engineSendText({
+          accountId,
+          userId: configOwnerUserId,
+          conversationId,
+          contactId,
+          text: AI_HANDOFF_MESSAGE,
+          aiGenerated: true,
+        })
+      } catch (err) {
+        console.error('[ai auto-reply] handoff message failed:', err)
       }
       return
     }
