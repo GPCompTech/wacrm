@@ -489,6 +489,26 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     )
   })
 
+  it('answers a switched-to business from the new message alone', async () => {
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Can you create a website for us?' },
+      { role: 'assistant', content: 'Yes! What is your budget?' },
+      { role: 'user', content: 'Need cbse material' },
+    ])
+    h.generateReply
+      .mockResolvedValueOnce({ text: '[[SWITCH:1]]', handoff: false })
+      .mockResolvedValueOnce({ text: 'Which class do you need?', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
+    expect(h.generateReply.mock.calls[1][0].messages).toEqual([
+      { role: 'user', content: 'Need cbse material' },
+    ])
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Which class do you need?' }),
+    )
+  })
+
   it('uses the only business without asking', async () => {
     h.state.businesses = [CBSE]
     await dispatchInboundToAiReply(ARGS)

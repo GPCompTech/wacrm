@@ -253,6 +253,7 @@ export async function dispatchInboundToAiReply(
 
     // The customer moved on to another business on this number: switch
     // the conversation over and answer again, once, for that business.
+    let switched = false
     if (business && businesses.length > 1) {
       const sw = parseSwitch(text, businesses)
       text = sw.text
@@ -264,6 +265,11 @@ export async function dispatchInboundToAiReply(
       ) {
         business = sw.target
         await saveBusiness(db, conversationId, business.id)
+        switched = true
+        // The earlier history is about the other business (quotes,
+        // hand-offs…) and pulls the model toward handing off again:
+        // answer the new enquiry on its own.
+        messages.splice(0, messages.length - 1)
         result = await answerFor(business)
         handoff = result.handoff
         text = parseSwitch(result.text, businesses).text
@@ -305,6 +311,14 @@ export async function dispatchInboundToAiReply(
       handoff = false
       text = business ? businessGreetingText(business) : GENERIC_GREETING_TEXT
     }
+
+    console.info('[ai auto-reply] decision', {
+      conversationId,
+      business: business?.name ?? null,
+      tapped: !!tapped,
+      switched,
+      handoff: handoff || !text,
+    })
 
     if (handoff || !text) {
       // The model can't (or shouldn't) answer — stop auto-replying on
