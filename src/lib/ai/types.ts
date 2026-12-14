@@ -31,6 +31,19 @@ export interface AiConfig {
    *  knowledge base is embedded and semantic retrieval turns on; when
    *  null, retrieval falls back to lexical full-text search. */
   embeddingsApiKey: string | null
+  /** Backup models, tried in order when the main one is out of quota or
+   *  down. Empty when none are set up. */
+  backupModels?: AiModelSlot[]
+}
+
+/** One model the bot may use: the main one ('primary') or a backup. */
+export interface AiModelSlot {
+  /** 'primary' or the backup model's id. */
+  slot: string
+  provider: AiProvider
+  model: string
+  baseUrl: string | null
+  apiKey: string
 }
 
 /** An image attached to a conversation turn (sent to vision models). */
@@ -76,6 +89,8 @@ export interface GenerateResult {
   handoff: boolean
   /** Provider token usage for this call, or null when unavailable. */
   usage: AiUsage | null
+  /** The model that produced it, when a backup model may have been used. */
+  usedModel?: { provider: AiProvider; model: string }
 }
 
 /**
@@ -86,10 +101,25 @@ export interface GenerateResult {
 export class AiError extends Error {
   readonly code: string
   readonly status: number
-  constructor(message: string, opts: { code?: string; status?: number } = {}) {
+  /** HTTP status the provider answered with, when there was one. */
+  readonly providerStatus: number | null
+  /** How long the provider asked us to wait before retrying (from a
+   *  Retry-After header or a "retry in 37s" hint), when it said. */
+  readonly retryAfterMs: number | null
+  constructor(
+    message: string,
+    opts: {
+      code?: string
+      status?: number
+      providerStatus?: number | null
+      retryAfterMs?: number | null
+    } = {},
+  ) {
     super(message)
     this.name = 'AiError'
     this.code = opts.code ?? 'ai_error'
     this.status = opts.status ?? 502
+    this.providerStatus = opts.providerStatus ?? null
+    this.retryAfterMs = opts.retryAfterMs ?? null
   }
 }

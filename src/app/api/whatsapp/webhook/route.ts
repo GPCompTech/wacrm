@@ -23,7 +23,7 @@ import {
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
-import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { dispatchInboundToAiReply, retryDueAiReplies } from '@/lib/ai/auto-reply'
 import { isBusinessReplyId } from '@/lib/ai/businesses'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
@@ -39,8 +39,9 @@ import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
 // give it headroom beyond the platform default (Vercel clamps this to the
-// plan's ceiling). Tune as needed.
-export const maxDuration = 60
+// plan's ceiling). Tune as needed. The AI auto-reply may also wait up to
+// ~2 minutes here for an out-of-quota model to come back.
+export const maxDuration = 300
 
 // Lazy-initialized to avoid build-time crash when env vars are missing
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -288,6 +289,13 @@ export async function POST(request: Request) {
       await processWebhook(body)
     } catch (error) {
       console.error('Error processing webhook:', error)
+    }
+    // Any WhatsApp event (a message, a delivery receipt) is also our
+    // chance to send AI replies that were waiting for a model to be free.
+    try {
+      await retryDueAiReplies()
+    } catch (error) {
+      console.error('Error retrying queued AI replies:', error)
     }
   })
 

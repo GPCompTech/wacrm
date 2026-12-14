@@ -2,7 +2,7 @@ import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
-import { generateReply } from './generate'
+import { AllModelsBusyError, failoverKind, generateWithFallback } from './model-chain'
 import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
@@ -62,6 +62,9 @@ interface DispatchArgs {
   /** Meta media id of an image the customer sent in this inbound. The
    *  bot downloads it and shows it to the model (vision). */
   inboundImageMediaId?: string | null
+  /** How many times this reply was already queued because every model
+   *  was busy (0 / absent for a fresh inbound). */
+  pendingAttempts?: number
 }
 
 /** Largest image (bytes) we pass to the model. */
@@ -89,6 +92,144 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 export async function dispatchInboundToAiReply(
   args: DispatchArgs,
 ): Promise<void> {
+  const busy = await runAutoReply(args)
+  if (!busy) {
+    // Answered (or nothing to answer): any reply still queued for this
+    // conversation is covered by this one.
+    await clearPendingReply(args.conversationId)
+    return
+  }
+  // Every model is out of quota / down. Stay silent: if one is free again
+  // soon, wait for it here; otherwise queue the reply and send it once a
+  // model is free (see `retryDueAiReplies`).
+  const wait = busy.getTime() - Date.now()
+  if (!args.pendingAttempts && wait <= IN_PROCESS_WAIT_MS) {
+    await sleep(Math.max(0, wait) + 500)
+    const again = await runAutoReply({ ...args, pendingAttempts: 1 })
+    if (!again) return
+    await queuePendingReply({ ...args, pendingAttempts: 1 }, again)
+    return
+  }
+  await queuePendingReply(args, busy)
+}
+
+/**
+ * Send the queued auto-replies whose models should be free again. Run
+ * from the webhook (any incoming WhatsApp event) and from the cron
+ * endpoint. Each row is claimed by deleting it, so two runs never send
+ * the same reply; one that is still busy is queued again.
+ */
+export async function retryDueAiReplies(
+  opts: { accountId?: string; limit?: number } = {},
+): Promise<number> {
+  const db = supabaseAdmin()
+  let query = db
+    .from('ai_pending_replies')
+    .select('*')
+    .lte('retry_at', new Date().toISOString())
+    .order('retry_at', { ascending: true })
+    .limit(opts.limit ?? 5)
+  if (opts.accountId) query = query.eq('account_id', opts.accountId)
+  const { data, error } = await query
+  if (error) {
+    console.error('[ai auto-reply] loading queued replies failed:', error)
+    return 0
+  }
+  let sent = 0
+  for (const row of (data ?? []) as PendingReplyRow[]) {
+    const { data: claimed } = await db
+      .from('ai_pending_replies')
+      .delete()
+      .eq('conversation_id', row.conversation_id)
+      .eq('retry_at', row.retry_at)
+      .select('conversation_id')
+    if (!claimed || claimed.length === 0) continue // someone else took it
+    // WhatsApp only lets us reply within 24h of the customer's message.
+    if (Date.now() - Date.parse(row.created_at) > PENDING_MAX_AGE_MS) continue
+    // Already answered since (by a person, or by the bot on a newer
+    // message)? Then there is nothing left to reply to.
+    const { data: last } = await db
+      .from('messages')
+      .select('sender_type')
+      .eq('conversation_id', row.conversation_id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+    if (last?.[0] && last[0].sender_type !== 'customer') continue
+    await dispatchInboundToAiReply({
+      accountId: row.account_id,
+      conversationId: row.conversation_id,
+      contactId: row.contact_id,
+      configOwnerUserId: row.config_owner_user_id,
+      inboundMessageId: row.inbound_message_id ?? undefined,
+      interactiveReplyId: row.interactive_reply_id,
+      inboundImageMediaId: row.inbound_image_media_id,
+      pendingAttempts: row.attempts + 1,
+    })
+    sent++
+  }
+  return sent
+}
+
+interface PendingReplyRow {
+  conversation_id: string
+  account_id: string
+  contact_id: string
+  config_owner_user_id: string
+  inbound_message_id: string | null
+  interactive_reply_id: string | null
+  inbound_image_media_id: string | null
+  retry_at: string
+  attempts: number
+  created_at: string
+}
+
+/** Queued replies older than this are dropped (24h WhatsApp window). */
+const PENDING_MAX_AGE_MS = 23 * 60 * 60 * 1000
+
+async function queuePendingReply(args: DispatchArgs, retryAt: Date): Promise<void> {
+  try {
+    const row: Record<string, unknown> = {
+      conversation_id: args.conversationId,
+      account_id: args.accountId,
+      contact_id: args.contactId,
+      config_owner_user_id: args.configOwnerUserId,
+      inbound_message_id: args.inboundMessageId ?? null,
+      interactive_reply_id: args.interactiveReplyId ?? null,
+      inbound_image_media_id: args.inboundImageMediaId ?? null,
+      retry_at: retryAt.toISOString(),
+      attempts: args.pendingAttempts ?? 0,
+    }
+    // A new customer message restarts the 24h window; a retry keeps it.
+    if (!args.pendingAttempts) row.created_at = new Date().toISOString()
+    const { error } = await supabaseAdmin()
+      .from('ai_pending_replies')
+      .upsert(row, { onConflict: 'conversation_id' })
+    if (error) console.error('[ai auto-reply] queueing the reply failed:', error)
+  } catch (err) {
+    console.error('[ai auto-reply] queueing the reply failed:', err)
+  }
+}
+
+async function clearPendingReply(conversationId: string): Promise<void> {
+  try {
+    await supabaseAdmin()
+      .from('ai_pending_replies')
+      .delete()
+      .eq('conversation_id', conversationId)
+  } catch {
+    // Best-effort: a stale row is skipped by `retryDueAiReplies`, which
+    // checks the conversation was not answered since.
+  }
+}
+
+/** Longest we keep a webhook call alive waiting for a model to free up. */
+const IN_PROCESS_WAIT_MS = 120_000
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/** One attempt. Returns when every model will be free again, if they
+ *  were all busy; nothing otherwise. Never throws. */
+async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
   const {
     accountId,
     conversationId,
@@ -201,7 +342,10 @@ export async function dispatchInboundToAiReply(
       if (image) attachImageToLastUserTurn(messages, image)
     }
 
-    const logUsage = (usage: GenerateResult['usage']) => {
+    const logUsage = (
+      usage: GenerateResult['usage'],
+      used: GenerateResult['usedModel'] = undefined,
+    ) => {
       // Fire-and-forget so it never adds latency to the customer-facing
       // send: `logAiUsage` swallows its own errors, so the floating
       // promise can't reject. Logged whatever the outcome — the provider
@@ -210,8 +354,8 @@ export async function dispatchInboundToAiReply(
         accountId,
         conversationId,
         mode: 'auto_reply',
-        provider: config.provider,
-        model: config.model,
+        provider: used?.provider ?? config.provider,
+        model: used?.model ?? config.model,
         usage,
       })
     }
@@ -223,7 +367,7 @@ export async function dispatchInboundToAiReply(
         // After a long silence, judge by the new message alone — the old
         // history is about the previous enquiry.
         const recent = freshStart ? messages.slice(-1) : messages
-        business = await classifyBusiness(config, businesses, recent, logUsage)
+        business = await classifyBusiness(accountId, config, businesses, recent, logUsage)
       }
       if (business) {
         await saveBusiness(db, conversationId, business.id)
@@ -416,14 +560,21 @@ export async function dispatchInboundToAiReply(
       })
 
       const generated = await generateWithImageFallback(
+        accountId,
         config!,
         systemPrompt,
         messages,
       )
-      logUsage(generated.usage)
+      logUsage(generated.usage, generated.usedModel)
       return { ...generated, knowledgeUsed: knowledge.length > 0 }
     }
   } catch (err) {
+    if (err instanceof AllModelsBusyError) {
+      console.warn(
+        `[ai auto-reply] every AI model is busy; conversation ${conversationId} waits until ${err.retryAt.toISOString()}`,
+      )
+      return err.retryAt
+    }
     console.error('[ai auto-reply] dispatch failed:', err)
   }
 }
@@ -475,18 +626,23 @@ async function saveBusiness(
  * can't tell, or when the call fails (we then ask the customer).
  */
 async function classifyBusiness(
+  accountId: string,
   config: AiConfig,
   businesses: AiBusiness[],
   messages: ChatMessage[],
-  logUsage: (usage: GenerateResult['usage']) => void,
+  logUsage: (
+    usage: GenerateResult['usage'],
+    used?: GenerateResult['usedModel'],
+  ) => void,
 ): Promise<AiBusiness | null> {
   try {
     const result = await generateWithImageFallback(
+      accountId,
       config,
       buildClassifierPrompt(businesses),
       classifierMessages(messages),
     )
-    logUsage(result.usage)
+    logUsage(result.usage, result.usedModel)
     return parseClassification(result.text, businesses)
   } catch (err) {
     console.warn('[ai auto-reply] business classification failed:', err)
@@ -499,16 +655,20 @@ async function classifyBusiness(
  * vision, an image the provider refuses), try once more without it.
  */
 async function generateWithImageFallback(
+  accountId: string,
   config: AiConfig,
   systemPrompt: string,
   messages: ChatMessage[],
 ): Promise<GenerateResult> {
   try {
-    return await generateReply({ config, systemPrompt, messages })
+    return await generateWithFallback({ accountId, config, systemPrompt, messages })
   } catch (err) {
     if (!messages.some((m) => m.images && m.images.length > 0)) throw err
+    // Busy / out-of-quota models aren't about the image.
+    if (err instanceof AllModelsBusyError || failoverKind(err)) throw err
     console.warn('[ai auto-reply] call with image failed, retrying without it:', err)
-    return generateReply({
+    return generateWithFallback({
+      accountId,
       config,
       systemPrompt,
       messages: messages.map(({ role, content }) => ({ role, content })),

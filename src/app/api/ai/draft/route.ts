@@ -4,7 +4,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { loadAiConfig } from '@/lib/ai/config'
 import { buildConversationContext } from '@/lib/ai/context'
 import { retrieveKnowledge } from '@/lib/ai/knowledge'
-import { generateReply } from '@/lib/ai/generate'
+import { generateWithFallback } from '@/lib/ai/model-chain'
 import { buildSystemPrompt } from '@/lib/ai/defaults'
 import {
   buildBusinessInstructions,
@@ -126,7 +126,13 @@ export async function POST(request: Request) {
       knowledge,
     })
 
-    const { text, usage } = await generateReply({ config, systemPrompt, messages })
+    const { text, usage, usedModel } = await generateWithFallback({
+      accountId,
+      config,
+      systemPrompt,
+      messages,
+      maxWaitMs: 10_000,
+    })
 
     // Record spend on the account's BYO key. Best-effort + via the
     // service role (the log has no `authenticated` INSERT policy). This
@@ -140,8 +146,8 @@ export async function POST(request: Request) {
         accountId,
         conversationId,
         mode: 'draft',
-        provider: config.provider,
-        model: config.model,
+        provider: usedModel?.provider ?? config.provider,
+        model: usedModel?.model ?? config.model,
         usage,
       })
     } catch (logErr) {

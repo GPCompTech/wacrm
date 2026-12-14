@@ -27,6 +27,7 @@ import {
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
 import { AiBusinessesCard, type BusinessRow } from './ai-businesses';
+import { AiModelsCard } from './ai-models';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
@@ -522,6 +523,12 @@ export function AiConfig() {
             </div>
           </CardContent>
         </Card>
+
+        <AiModelsCard
+          accountId={accountId}
+          canEdit={canEdit}
+          mainModel={configured ? model : null}
+        />
 
         <AiBusinessesCard
           accountId={accountId}

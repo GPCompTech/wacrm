@@ -57,14 +57,28 @@ export function toNetworkError(err: unknown): AiError {
 }
 
 /** Build a typed AiError from a non-2xx provider response, pulling the
- *  provider's own error message out of the JSON body when present. */
+ *  provider's own error message out of the JSON body when present, and
+ *  how long it asked us to wait (for quota / rate-limit errors). */
 export async function providerHttpError(
   provider: string,
   res: Response,
 ): Promise<AiError> {
   let detail = ''
+  let raw = ''
   try {
-    const body = (await res.json()) as { error?: { message?: string } | string }
+    // (Test doubles may only implement json().)
+    let parsed: unknown
+    if (typeof res.text === 'function') {
+      raw = await res.text()
+      parsed = JSON.parse(raw)
+    } else {
+      parsed = await res.json()
+      raw = JSON.stringify(parsed)
+    }
+    // Gemini's OpenAI-compatible endpoint wraps the error in an array.
+    const body = (Array.isArray(parsed) ? parsed[0] : parsed) as
+      | { error?: { message?: string } | string }
+      | undefined
     detail =
       typeof body?.error === 'string'
         ? body.error
@@ -92,7 +106,43 @@ export async function providerHttpError(
     // Surface an auth failure as 401 so the settings "Test key" button
     // can show "invalid key"; everything else is an upstream 502.
     status: code === 'invalid_key' ? 401 : 502,
+    providerStatus: status,
+    retryAfterMs: parseRetryAfter(res.headers?.get('retry-after') ?? null, raw),
   })
+}
+
+/** Longest wait we accept from a provider hint (a daily quota can say
+ *  "retry tomorrow"; we still look again within the hour). */
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1000
+
+/**
+ * How long a provider asked us to wait: the Retry-After header (seconds
+ * or an HTTP date), else a hint in the body such as Google's
+ * `"retryDelay": "37s"` or "Please retry in 12.5s". Null when it didn't say.
+ */
+export function parseRetryAfter(
+  header: string | null,
+  body: string,
+  now: number = Date.now(),
+): number | null {
+  const clamp = (ms: number) =>
+    Number.isFinite(ms) && ms > 0 ? Math.min(Math.ceil(ms), MAX_RETRY_AFTER_MS) : null
+  if (header) {
+    const secs = Number(header.trim())
+    if (Number.isFinite(secs)) return clamp(secs * 1000)
+    const at = Date.parse(header)
+    if (!Number.isNaN(at)) return clamp(at - now)
+  }
+  const delay = body.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i)
+  if (delay) return clamp(Number(delay[1]) * 1000)
+  const hint = body.match(/retry (?:in|after) (\d+(?:\.\d+)?)\s*(ms|s|seconds?|m|minutes?)\b/i)
+  if (hint) {
+    const n = Number(hint[1])
+    const unit = hint[2].toLowerCase()
+    const ms = unit === 'ms' ? n : unit.startsWith('m') ? n * 60_000 : n * 1000
+    return clamp(ms)
+  }
+  return null
 }
 
 /**

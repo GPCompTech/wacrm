@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import type { AiConfig } from './types'
+import type { AiConfig, AiModelSlot } from './types'
 
 interface AiConfigRow {
   provider: 'openai' | 'anthropic' | 'openai_compatible'
@@ -70,6 +70,8 @@ export async function loadAiConfig(
     }
   }
 
+  const backupModels = await loadBackupModels(db, accountId)
+
   return {
     provider: row.provider,
     model: row.model,
@@ -81,7 +83,59 @@ export async function loadAiConfig(
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,
+    backupModels,
   }
+}
+
+/**
+ * The account's active backup models, in order, with keys decrypted.
+ * Best-effort: a backup that can't be loaded or decrypted is left out
+ * (with a log line) rather than taking down the main model.
+ */
+async function loadBackupModels(
+  db: SupabaseClient,
+  accountId: string,
+): Promise<AiModelSlot[]> {
+  let data: unknown[] | null = null
+  let error: unknown = null
+  try {
+    ;({ data, error } = await db
+      .from('ai_backup_models')
+      .select('id, provider, model, base_url, api_key')
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true }))
+  } catch (err) {
+    error = err
+  }
+  if (error) {
+    console.error(`[ai config] loading backup models for account ${accountId} failed:`, error)
+    return []
+  }
+  const out: AiModelSlot[] = []
+  for (const row of (data ?? []) as {
+    id: string
+    provider: AiModelSlot['provider']
+    model: string
+    base_url: string | null
+    api_key: string
+  }[]) {
+    try {
+      out.push({
+        slot: row.id,
+        provider: row.provider,
+        model: row.model,
+        baseUrl: row.base_url,
+        apiKey: decrypt(row.api_key),
+      })
+    } catch {
+      console.error(
+        `[ai config] backup model ${row.id} key could not be decrypted — re-enter it in AI settings.`,
+      )
+    }
+  }
+  return out
 }
 
 /**

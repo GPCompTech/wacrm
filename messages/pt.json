@@ -2253,6 +2253,39 @@
       "baseUrlHint": "URL base da API compatível com OpenAI, por exemplo https://api.groq.com/openai/v1. O caminho /chat/completions é adicionado automaticamente, a menos que você informe esse caminho.",
       "missingBaseUrl": "Informe a URL base da API compatível com OpenAI."
     },
+    "aiModels": {
+      "title": "Backup models",
+      "description": "When the main model above is out of quota or unavailable, the AI uses these instead, in this order. A model that runs out of quota is skipped until the provider says it can be used again, then it is tried first again. If every model is out of quota, the AI stays silent and replies as soon as one is free.",
+      "loading": "Loading backup models…",
+      "none": "No backup models. If the main model runs out of quota, the AI waits until it is free again.",
+      "main": "Main model",
+      "available": "Available",
+      "coolingDown": "Out of quota or unavailable — retry at {time}",
+      "lastError": "Last error: {error}",
+      "inactive": "off",
+      "provider": "Provider",
+      "model": "Model",
+      "baseUrl": "API base URL",
+      "apiKey": "API key",
+      "apiKeyKeep": "Leave empty to keep the saved key",
+      "active": "Active",
+      "add": "Add backup model",
+      "edit": "Edit",
+      "delete": "Delete",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "cancel": "Cancel",
+      "save": "Save model",
+      "saved": "Backup model saved",
+      "saveFailed": "Failed to save the backup model",
+      "deleted": "Backup model deleted",
+      "deleteFailed": "Failed to delete the backup model",
+      "loadFailed": "Failed to load backup models",
+      "confirmDelete": "Delete the backup model {model}?",
+      "modelRequired": "Enter a model name",
+      "apiKeyRequired": "Enter the API key",
+      "queued": "{count, plural, one {# reply is} other {# replies are}} waiting for a model to be free."
+    },
     "aiBusinesses": {
       "title": "Businesses on this number",
       "description": "Use one WhatsApp number for several businesses or websites. When a customer writes, the AI works out which business they mean from their message or image and answers from that business's instructions and knowledge documents. If it can't tell, it greets them and asks with a button for each business.",
@@ -2656,7 +2689,8 @@
       "apiError": "Erro na API de {provider} ({status})",
       "embeddingsMalformed": "A resposta de embeddings veio malformada.",
       "embeddingsMissingIndices": "A resposta de embeddings não trouxe os índices dos resultados.",
-      "embeddingsMissingVector": "A resposta de embeddings está sem um vetor."
+      "embeddingsMissingVector": "A resposta de embeddings está sem um vetor.",
+      "allModelsBusy": "All AI models are out of quota or unavailable right now. Try again in a few minutes."
     },
     "tags": {
       "verifyFailed": "Não foi possível verificar a propriedade do contato e da tag",
@@ -2978,6 +3012,20 @@
         "buttonLabelInvalid": "button_label can be at most 20 characters",
         "descriptionTooLong": "description is too long (at most 2000 characters)",
         "instructionsTooLong": "instructions are too long (at most 8000 characters)",
+        "nothingToUpdate": "Nothing to update"
+      },
+      "models": {
+        "loadFailed": "Failed to load backup models",
+        "saveFailed": "Failed to save the backup model",
+        "deleteFailed": "Failed to delete the backup model",
+        "invalidBody": "Invalid request body",
+        "providerInvalid": "Choose a provider",
+        "modelRequired": "Enter a model name (at most 200 characters)",
+        "apiKeyRequired": "Enter the API key for this model",
+        "baseUrlRequired": "Enter the API base URL",
+        "baseUrlInvalid": "The API base URL is not valid",
+        "storedKeyReenter": "The saved key can't be used with this provider. Enter the key again.",
+        "checkFailed": "Could not check the model with the provider: {message}",
         "nothingToUpdate": "Nothing to update"
       }
     },

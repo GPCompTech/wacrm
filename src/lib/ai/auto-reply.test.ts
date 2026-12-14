@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
     updates: [] as { payload: Record<string, unknown>; isNull: string[] }[],
     rpcCalls: [] as { name: string; args: unknown }[],
     latestInbound: [] as { message_id: string }[],
+    pendingUpserts: [] as Record<string, unknown>[],
+    pendingDeletes: 0,
   },
 }))
 
@@ -65,6 +67,27 @@ vi.mock('./admin-client', () => ({
         }
         return chain
       }
+      if (table === 'ai_model_cooldowns') {
+        return {
+          select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }),
+          upsert: () => Promise.resolve({ error: null }),
+          delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
+        }
+      }
+      if (table === 'ai_pending_replies') {
+        return {
+          upsert: (row: Record<string, unknown>) => {
+            h.state.pendingUpserts.push(row)
+            return Promise.resolve({ error: null })
+          },
+          delete: () => ({
+            eq: () => {
+              h.state.pendingDeletes++
+              return Promise.resolve({ error: null })
+            },
+          }),
+        }
+      }
       if (table === 'messages') {
         const chain = {
           select: () => chain,
@@ -106,6 +129,7 @@ vi.mock('./admin-client', () => ({
 }))
 
 import { dispatchInboundToAiReply, AI_HANDOFF_MESSAGE } from './auto-reply'
+import { AiError } from './types'
 
 const ARGS = {
   accountId: 'acct-1',
@@ -133,6 +157,8 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  h.state.pendingUpserts = []
+  h.state.pendingDeletes = 0
   h.state.businesses = []
   h.state.conv = {
     assigned_agent_id: null,
@@ -658,3 +684,55 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     )
   })
 })
+
+describe('when AI models are out of quota', () => {
+  const quota = (retryAfterMs: number) =>
+    new AiError('rate limit reached', {
+      code: 'rate_limited',
+      providerStatus: 429,
+      retryAfterMs,
+    })
+
+  beforeEach(() => {
+    h.loadAiConfig.mockResolvedValue(
+      aiConfig({
+        backupModels: [
+          { slot: 'b1', provider: 'anthropic', model: 'claude-x', baseUrl: null, apiKey: 'k1' },
+        ],
+      }),
+    )
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'What are your prices?' },
+    ])
+  })
+
+  it('answers with a backup model when the main one is out of quota', async () => {
+    h.generateReply
+      .mockRejectedValueOnce(quota(60_000))
+      .mockResolvedValueOnce({ text: 'Our prices…', handoff: false, usage: null })
+    await dispatchInboundToAiReply({ ...ARGS, accountId: 'acct-quota' })
+    expect(h.generateReply.mock.calls[1][0].config.model).toBe('claude-x')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Our prices…' }),
+    )
+    expect(h.state.pendingUpserts).toEqual([])
+  })
+
+  it('stays silent and queues the reply when every model is out of quota', async () => {
+    h.generateReply.mockRejectedValue(quota(10 * 60_000))
+    await dispatchInboundToAiReply({ ...ARGS, accountId: 'acct-quota' })
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.state.updates.some((u) => 'ai_autoreply_disabled' in u.payload)).toBe(false)
+    expect(h.state.pendingUpserts).toHaveLength(1)
+    const row = h.state.pendingUpserts[0]
+    expect(row).toMatchObject({
+      conversation_id: 'conv-1',
+      inbound_message_id: 'wamid.inbound-1',
+      attempts: 0,
+    })
+    const wait = Date.parse(row.retry_at as string) - Date.now()
+    expect(wait).toBeGreaterThan(9 * 60_000)
+    h.generateReply.mockReset()
+  })
+})
+

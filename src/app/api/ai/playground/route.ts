@@ -3,7 +3,7 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAiConfig } from '@/lib/ai/config'
 import { retrieveKnowledge } from '@/lib/ai/knowledge'
-import { generateReply } from '@/lib/ai/generate'
+import { generateWithFallback } from '@/lib/ai/model-chain'
 import { buildSystemPrompt } from '@/lib/ai/defaults'
 import { latestUserMessage } from '@/lib/ai/query'
 import { AiError, type ChatMessage } from '@/lib/ai/types'
@@ -87,8 +87,14 @@ export async function POST(request: Request) {
       knowledge,
     })
 
-    const { text, handoff } = await generateReply({ config, systemPrompt, messages })
-    return NextResponse.json({ reply: text, handoff })
+    const { text, handoff, usedModel } = await generateWithFallback({
+      accountId,
+      config,
+      systemPrompt,
+      messages,
+      maxWaitMs: 10_000,
+    })
+    return NextResponse.json({ reply: text, handoff, model: usedModel?.model ?? config.model })
   } catch (err) {
     if (err instanceof AiError) {
       return NextResponse.json(
