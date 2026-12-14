@@ -28,6 +28,7 @@ import {
   sendInteractiveButtons,
   sendInteractiveList,
   type MediaKind,
+  type MetaApiError,
 } from '@/lib/whatsapp/meta-api';
 import {
   validateInteractivePayload,
@@ -444,7 +445,17 @@ export async function sendMessageToConversation(
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unknown Meta API error';
-    console.error('[send-message] Meta send failed for all variants:', message);
+    // Meta's top-level message is often just "Something went wrong";
+    // the real reason is in error_data.details (plus the trace id Meta
+    // support asks for), so log those too.
+    const meta = err as Partial<MetaApiError>;
+    console.error('[send-message] Meta send failed for all variants:', message, {
+      code: meta.code ?? null,
+      subcode: meta.subcode ?? null,
+      details: meta.details ?? null,
+      fbtraceId: meta.fbtraceId ?? null,
+      httpStatus: meta.httpStatus ?? null,
+    });
     throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
   }
 
