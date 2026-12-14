@@ -32,6 +32,12 @@ vi.mock('./config', () => ({ loadAiConfig: h.loadAiConfig }))
 vi.mock('./context', () => ({ buildConversationContext: h.buildConversationContext }))
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
+// The per-account throttle is in-memory and shared by every test here;
+// it is not what these tests are about.
+vi.mock('@/lib/rate-limit', () => ({
+  checkRateLimit: () => ({ success: true }),
+  RATE_LIMITS: { aiAutoReplyAccount: { limit: 30, windowMs: 60_000 } },
+}))
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   engineSendInteractiveButtons: h.engineSendInteractiveButtons,
@@ -156,7 +162,7 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   h.state.pendingUpserts = []
   h.state.pendingDeletes = 0
   h.state.businesses = []
@@ -430,22 +436,73 @@ describe('dispatchInboundToAiReply — several businesses', () => {
   beforeEach(() => {
     h.state.businesses = [CBSE, GPC]
     h.state.conv = { ...h.state.conv, ai_business_id: null }
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'What is the price?' },
+    ])
   })
 
-  it('asks with a button per business when it cannot tell', async () => {
+  const WELCOME =
+    'Hello! Welcome to CBSEMadeEasy. How can I help you today? Please let me know what you are looking for!'
+
+  it('welcomes a greeting and asks what they need, without calling the model', async () => {
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.state.rpcCalls).toHaveLength(1) // the welcome uses a reply slot
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'conv-1', text: WELCOME }),
+    )
+    expect(h.engineSendInteractiveButtons).not.toHaveBeenCalled()
+  })
+
+  it('welcomes and asks when the first message does not say which business', async () => {
     h.generateReply.mockResolvedValueOnce({ text: '0', handoff: false })
     await dispatchInboundToAiReply(ARGS)
     expect(h.generateReply).toHaveBeenCalledTimes(1) // the classifier only
-    expect(h.engineSendText).not.toHaveBeenCalled()
-    expect(h.state.rpcCalls).toHaveLength(1) // the picker uses a reply slot
-    expect(h.engineSendInteractiveButtons).toHaveBeenCalledWith(
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: WELCOME }),
+    )
+  })
+
+  it('after the welcome, answers an unclear message in general and may ask which business', async () => {
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: WELCOME },
+      { role: 'user', content: 'What is the price?' },
+    ])
+    h.generateReply
+      .mockResolvedValueOnce({ text: '0', handoff: false })
+      .mockResolvedValueOnce({
+        text: 'Happy to help! Is this about CBSE study material or our digital services?',
+        handoff: false,
+      })
+    await dispatchInboundToAiReply(ARGS)
+    const prompt = h.generateReply.mock.calls[1][0].systemPrompt as string
+    expect(prompt).toContain('not yet clear which business')
+    expect(prompt).toContain('CBSEMadeEasy')
+    expect(h.retrieveKnowledge).toHaveBeenCalledWith(
+      expect.anything(), 'acct-1', expect.anything(), 'What is the price?', 5, null,
+    )
+    expect(h.engineSendText).toHaveBeenCalledWith(
       expect.objectContaining({
-        conversationId: 'conv-1',
-        buttons: [
-          { id: 'ai_business:biz-cbse', title: 'CBSEMadeEasy' },
-          { id: 'ai_business:biz-gpc', title: 'GPCompTech' },
-        ],
+        text: 'Happy to help! Is this about CBSE study material or our digital services?',
       }),
+    )
+  })
+
+  it('after the welcome, recognises the business from the reply', async () => {
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: WELCOME },
+      { role: 'user', content: 'I need a website' },
+    ])
+    h.generateReply
+      .mockResolvedValueOnce({ text: '2', handoff: false })
+      .mockResolvedValueOnce({ text: 'We build websites!', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-gpc' })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'We build websites!' }),
     )
   })
 
@@ -456,7 +513,7 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     await dispatchInboundToAiReply(ARGS)
     expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
     expect(h.retrieveKnowledge).toHaveBeenCalledWith(
-      expect.anything(), 'acct-1', expect.anything(), 'hi', 5, 'biz-cbse',
+      expect.anything(), 'acct-1', expect.anything(), 'What is the price?', 5, 'biz-cbse',
     )
     const systemPrompt = h.generateReply.mock.calls[1][0].systemPrompt as string
     expect(systemPrompt).toContain('Class 10 bundle is Rs 499.')
@@ -587,6 +644,7 @@ describe('dispatchInboundToAiReply — several businesses', () => {
   })
 
   it('greets back instead of handing off on a bare greeting', async () => {
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
     h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
     h.generateReply.mockResolvedValueOnce({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
@@ -629,6 +687,7 @@ describe('dispatchInboundToAiReply — several businesses', () => {
   })
 
   it('does not switch business on a bare greeting', async () => {
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
     h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
     h.generateReply.mockResolvedValueOnce({ text: '[[SWITCH:1]]', handoff: false })
     await dispatchInboundToAiReply(ARGS)
@@ -652,10 +711,13 @@ describe('dispatchInboundToAiReply — several businesses', () => {
     ] as never
     h.generateReply.mockResolvedValueOnce({ text: '0', handoff: false })
     await dispatchInboundToAiReply(ARGS)
-    expect(h.engineSendInteractiveButtons).toHaveBeenCalledTimes(1)
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining('Please let me know what you are looking for') }),
+    )
   })
 
   it('keeps the business when the customer wrote recently', async () => {
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
     h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
     h.state.latestInbound = [
       { message_id: 'wamid.inbound-1', created_at: new Date().toISOString() },

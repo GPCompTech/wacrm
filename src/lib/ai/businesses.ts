@@ -64,6 +64,36 @@ export function businessGreetingText(business: AiBusiness): string {
   return `Hello! 👋 Welcome to ${business.name}. How can I help you today?`
 }
 
+/** Start of the welcome question (used to recognise we already asked). */
+export const AI_BUSINESS_WELCOME_ASK_PREFIX = 'Hello! Welcome to '
+
+/**
+ * Sent when we can't tell which business a customer means (e.g. they
+ * just said "hi"): welcome them in the name of the first business and
+ * ask what they are looking for. Their answer tells us the business.
+ */
+export function businessWelcomeAskText(businesses: AiBusiness[]): string {
+  const name = businesses[0]?.name ?? 'us'
+  return `${AI_BUSINESS_WELCOME_ASK_PREFIX}${name}. How can I help you today? Please let me know what you are looking for!`
+}
+
+/**
+ * Instruction when, even after welcoming the customer, it is still not
+ * clear which business they mean.
+ */
+export function unclearBusinessNote(businesses: AiBusiness[]): string {
+  const list = businesses
+    .map((b, i) => `${i + 1}. ${b.name}${b.description.trim() ? ` — ${b.description.trim()}` : ''}`)
+    .join('\n')
+  return (
+    'It is not yet clear which business the customer is asking about. The businesses on this number are:\n' +
+    list +
+    '\nIf the answer is the same for all of them, answer it. Otherwise ask briefly and naturally which one they ' +
+    'mean, naming each business with a few words about what it offers. Do not hand off just because the business ' +
+    'is unclear.'
+  )
+}
+
 export const GENERIC_GREETING_TEXT = 'Hello! 👋 How can I help you today?'
 
 const GREETING_WORDS =

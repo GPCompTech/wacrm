@@ -9,8 +9,6 @@ import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
 import {
   engineSendText,
-  engineSendInteractiveButtons,
-  engineSendInteractiveList,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import {
@@ -20,6 +18,9 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import {
   AI_BUSINESS_PICKER_TEXT,
+  AI_BUSINESS_WELCOME_ASK_PREFIX,
+  businessWelcomeAskText,
+  unclearBusinessNote,
   businessChosenNote,
   businessWelcomeText,
   businessGreetingText,
@@ -34,7 +35,6 @@ import {
   loadActiveBusinesses,
   parseClassification,
   parseSwitch,
-  pickerOptions,
   type AiBusiness,
 } from './businesses'
 import type { AiConfig, ChatImage, ChatMessage, GenerateResult } from './types'
@@ -342,6 +342,10 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       if (image) attachImageToLastUserTurn(messages, image)
     }
 
+    // Extra instruction for every answer in this run (set when the
+    // business is still unclear).
+    let baseNote: string | null = null
+
     const logUsage = (
       usage: GenerateResult['usage'],
       used: GenerateResult['usedModel'] = undefined,
@@ -363,7 +367,7 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     if (businesses.length > 0 && !business) {
       if (businesses.length === 1) {
         business = businesses[0]
-      } else {
+      } else if (!isGreeting(latestUserMessage(messages))) {
         // After a long silence, judge by the new message alone — the old
         // history is about the previous enquiry.
         const recent = freshStart ? messages.slice(-1) : messages
@@ -371,8 +375,9 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       }
       if (business) {
         await saveBusiness(db, conversationId, business.id)
-      } else {
-        // Still unclear (e.g. just "hi"): greet and ask with buttons.
+      } else if (shouldWelcome(messages, businesses, freshStart)) {
+        // Still unclear (e.g. just "hi"): welcome the customer and ask
+        // what they are looking for; their answer tells us the business.
         if (
           inboundMessageId &&
           (await hasNewerInbound(db, conversationId, inboundMessageId))
@@ -380,18 +385,28 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
           return
         }
         if (!(await claimReplySlot(db, conversationId, config))) return
-        await sendBusinessPicker({
+        await engineSendText({
           accountId,
           userId: configOwnerUserId,
           conversationId,
           contactId,
-          businesses,
+          text: businessWelcomeAskText(businesses),
+          aiGenerated: true,
+        })
+        console.info('[ai auto-reply] decision', {
+          conversationId,
+          business: null,
+          welcomed: true,
         })
         return
+      } else {
+        // We already welcomed them and it is still unclear: answer in
+        // general, and ask which business if the answer depends on it.
+        baseNote = unclearBusinessNote(businesses)
       }
     }
 
-    let result = await answerFor(business)
+    let result = await answerFor(business, baseNote)
     let text = result.text
     let handoff = result.handoff
 
@@ -414,7 +429,7 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
         // hand-offs…) and pulls the model toward handing off again:
         // answer the new enquiry on its own.
         messages.splice(0, messages.length - 1)
-        result = await answerFor(business)
+        result = await answerFor(business, null)
         handoff = result.handoff
         text = parseSwitch(result.text, businesses).text
       }
@@ -429,7 +444,10 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       (business || result.knowledgeUsed) &&
       !isGreeting(latestUserMessage(messages))
     ) {
-      const second = await answerFor(business, HANDOFF_SECOND_LOOK_NOTE)
+      const second = await answerFor(
+        business,
+        [baseNote, HANDOFF_SECOND_LOOK_NOTE].filter(Boolean).join('\n\n'),
+      )
       const parsed = parseSwitch(second.text, businesses)
       if (!second.handoff && parsed.text) {
         handoff = false
@@ -676,36 +694,6 @@ async function generateWithImageFallback(
   }
 }
 
-/** Greet and ask which business, with one button (or list row) each. */
-async function sendBusinessPicker(args: {
-  accountId: string
-  userId: string
-  conversationId: string
-  contactId: string
-  businesses: AiBusiness[]
-}): Promise<void> {
-  const { businesses, ...target } = args
-  const options = pickerOptions(businesses)
-  try {
-    if (options.kind === 'buttons') {
-      await engineSendInteractiveButtons({
-        ...target,
-        bodyText: AI_BUSINESS_PICKER_TEXT,
-        buttons: options.buttons,
-      })
-    } else {
-      await engineSendInteractiveList({
-        ...target,
-        bodyText: AI_BUSINESS_PICKER_TEXT,
-        buttonLabel: 'Choose',
-        sections: [{ title: 'Choose one', rows: options.rows }],
-      })
-    }
-  } catch (err) {
-    console.error('[ai auto-reply] business picker failed:', err)
-  }
-}
-
 /** Download the customer's image from Meta for the model. Null (and a
  *  warning) on any failure, or when it is too big or not an image. */
 async function loadInboundImage(
@@ -777,6 +765,28 @@ async function hasNewerInbound(
     .limit(1)
   if (error || !data || data.length === 0) return false
   return data[0].message_id !== inboundMessageId
+}
+
+/**
+ * Business still unclear: send the welcome question, unless we just did
+ * (then answer in general instead, so we never ask the same thing twice
+ * in a row). A greeting gets the welcome unless it was our last message;
+ * other unclear messages get it at the start of an enquiry.
+ */
+function shouldWelcome(
+  messages: ChatMessage[],
+  businesses: AiBusiness[],
+  freshStart: boolean,
+): boolean {
+  const lastBot = [...messages].reverse().find((m) => m.role === 'assistant')
+  const welcomedLast =
+    !!lastBot &&
+    (lastBot.content.startsWith(AI_BUSINESS_WELCOME_ASK_PREFIX) ||
+      lastBot.content.startsWith(AI_BUSINESS_PICKER_TEXT) ||
+      lastBot.content === businessWelcomeAskText(businesses))
+  if (welcomedLast) return false
+  if (isGreeting(latestUserMessage(messages))) return true
+  return freshStart || !lastBot
 }
 
 /**
