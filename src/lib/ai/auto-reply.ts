@@ -273,15 +273,79 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     if (convErr || !conv) return
     if (conv.assigned_agent_id) return // a human owns this thread
     if (conv.ai_autoreply_disabled) return // handed off / turned off here
-    // Cheap early-out; the authoritative cap check is the atomic claim
-    // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+
+    // A customer coming back after a long silence starts a new enquiry:
+    // it gets a fresh reply budget (and, below, the business is worked
+    // out again).
+    const returned = await returnedAfterSilence(db, conversationId)
+    let replyCount: number = conv.ai_reply_count ?? 0
+    if (returned && replyCount > 0) {
+      const { error: resetErr } = await db
+        .from('conversations')
+        .update({ ai_reply_count: 0 })
+        .eq('id', conversationId)
+      if (resetErr) console.error('[ai auto-reply] resetting the reply count failed:', resetErr)
+      else replyCount = 0
+    }
 
     // Our own fixed hand-off notices carry no information, and a model
     // that sees several of them tends to repeat the pattern — drop them.
     const messages = (await buildConversationContext(db, conversationId)).filter(
       (m) => !(m.role === 'assistant' && m.content === AI_HANDOFF_MESSAGE),
     )
+
+    /**
+     * Stop auto-replying on this thread and hand it to a human: (a) pause
+     * the bot here (sticky until re-enabled), (b) route the conversation
+     * to the configured handoff agent — null leaves it in the shared
+     * queue — (c) leave a short internal note so whoever picks it up has
+     * context, and (d) tell the customer a person is coming. Assigning
+     * fires the `on_conversation_assigned` trigger, which notifies the
+     * agent.
+     */
+    const handOff = async () => {
+      const summary = buildHandoffSummary({ messages, replyCount })
+      await db
+        .from('conversations')
+        .update({ ai_autoreply_disabled: true, ai_handoff_summary: summary })
+        .eq('id', conversationId)
+      // Only set the assignee when a target is configured AND the thread
+      // isn't already owned — never stomp an existing human assignment.
+      if (config.handoffAgentId) {
+        await db
+          .from('conversations')
+          .update({ assigned_agent_id: config.handoffAgentId })
+          .eq('id', conversationId)
+          .is('assigned_agent_id', null)
+      }
+      // Best-effort: the handoff above has already happened.
+      try {
+        await engineSendText({
+          accountId,
+          userId: configOwnerUserId,
+          conversationId,
+          contactId,
+          text: AI_HANDOFF_MESSAGE,
+          aiGenerated: true,
+        })
+      } catch (err) {
+        console.error('[ai auto-reply] handoff message failed:', err)
+      }
+    }
+
+    // The bot has used its replies on this enquiry: rather than going
+    // quiet (the customer would get no answer and nobody would know),
+    // hand the conversation to a person.
+    if (replyCount >= config.autoReplyMaxPerConversation) {
+      if (messages.length === 0) return
+      console.info('[ai auto-reply] decision', {
+        conversationId,
+        replyLimitReached: true,
+        handoff: true,
+      })
+      await handOff()
+      return
+    }
 
     // Several businesses on one number: which one is this about? A tap
     // on one of our choice buttons answers it outright.
@@ -291,11 +355,7 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     // A customer coming back after a long silence starts a new enquiry:
     // forget the business and work it out again (or ask).
     let freshStart = false
-    if (
-      business &&
-      businesses.length > 1 &&
-      (await returnedAfterSilence(db, conversationId))
-    ) {
+    if (business && businesses.length > 1 && returned) {
       business = null
       freshStart = true
     }
@@ -483,44 +543,8 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     })
 
     if (handoff || !text) {
-      // The model can't (or shouldn't) answer — stop auto-replying on
-      // this thread and hand it to a human. We (a) pause the bot here
-      // (sticky until re-enabled), (b) route the conversation to the
-      // configured handoff agent — null leaves it in the shared queue —
-      // and (c) leave a short internal note so whoever picks it up has
-      // context. Assigning fires the `on_conversation_assigned` trigger,
-      // which notifies the agent.
-      const summary = buildHandoffSummary({
-        messages,
-        replyCount: conv.ai_reply_count ?? 0,
-      })
-      await db
-        .from('conversations')
-        .update({ ai_autoreply_disabled: true, ai_handoff_summary: summary })
-        .eq('id', conversationId)
-      // Only set the assignee when a target is configured AND the thread
-      // isn't already owned — never stomp an existing human assignment.
-      if (config.handoffAgentId) {
-        await db
-          .from('conversations')
-          .update({ assigned_agent_id: config.handoffAgentId })
-          .eq('id', conversationId)
-          .is('assigned_agent_id', null)
-      }
-      // Tell the customer a person is coming, so the thread doesn't just
-      // go silent. Best-effort: the handoff above has already happened.
-      try {
-        await engineSendText({
-          accountId,
-          userId: configOwnerUserId,
-          conversationId,
-          contactId,
-          text: AI_HANDOFF_MESSAGE,
-          aiGenerated: true,
-        })
-      } catch (err) {
-        console.error('[ai auto-reply] handoff message failed:', err)
-      }
+      // The model can't (or shouldn't) answer — hand it to a human.
+      await handOff()
       return
     }
 

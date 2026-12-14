@@ -284,14 +284,39 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     expect(h.engineSendText).not.toHaveBeenCalled()
   })
 
-  it('skips when the per-conversation cap is reached', async () => {
+  it('hands off instead of going quiet when the reply limit is reached', async () => {
     h.state.conv = {
       assigned_agent_id: null,
       ai_autoreply_disabled: false,
       ai_reply_count: 3,
     }
     await dispatchInboundToAiReply(ARGS)
-    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.state.updatePayload).toMatchObject({ ai_autoreply_disabled: true })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: AI_HANDOFF_MESSAGE }),
+    )
+  })
+
+  it('gives a customer returning after a day a fresh reply budget', async () => {
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 3,
+    }
+    h.state.latestInbound = [
+      { message_id: 'wamid.inbound-1', created_at: new Date().toISOString() },
+      {
+        message_id: 'wamid.old',
+        created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ] as never
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updates[0].payload).toEqual({ ai_reply_count: 0 })
+    expect(h.state.updatePayload ?? {}).not.toHaveProperty('ai_autoreply_disabled')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Hello!' }),
+    )
   })
 
   it('skips when there is nothing to reply to', async () => {
