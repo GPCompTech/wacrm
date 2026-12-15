@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
     latestInbound: [] as { message_id: string }[],
     pendingUpserts: [] as Record<string, unknown>[],
     pendingDeletes: 0,
+    dealInserts: [] as Record<string, unknown>[],
   },
 }))
 
@@ -78,6 +79,28 @@ vi.mock('./admin-client', () => ({
           select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }),
           upsert: () => Promise.resolve({ error: null }),
           delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
+        }
+      }
+      if (table === 'deals') {
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          limit: () => Promise.resolve({ data: [], error: null }),
+          insert: (row: Record<string, unknown>) => {
+            h.state.dealInserts.push(row)
+            return Promise.resolve({ error: null })
+          },
+        }
+        return chain
+      }
+      if (table === 'accounts') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: () =>
+                Promise.resolve({ data: { default_currency: 'INR' }, error: null }),
+            }),
+          }),
         }
       }
       if (table === 'ai_pending_replies') {
@@ -165,6 +188,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   h.state.pendingUpserts = []
   h.state.pendingDeletes = 0
+  h.state.dealInserts = []
   h.state.businesses = []
   h.state.conv = {
     assigned_agent_id: null,
@@ -820,6 +844,58 @@ describe('when AI models are out of quota', () => {
     const wait = Date.parse(row.retry_at as string) - Date.now()
     expect(wait).toBeGreaterThan(9 * 60_000)
     h.generateReply.mockReset()
+  })
+})
+
+describe('lead capture', () => {
+  beforeEach(() => {
+    h.loadAiConfig.mockResolvedValue(
+      aiConfig({ leadPipelineId: 'pipe-1', leadStageId: 'stage-1' }),
+    )
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'I need an e-commerce site, budget 5k, in 1 week' },
+    ])
+  })
+
+  it('creates a deal for a lead and never shows the marker to the customer', async () => {
+    h.generateReply.mockResolvedValueOnce({
+      text: 'We can do that!\n[[LEAD: {"title": "E-commerce site", "value": 5000, "summary": "5k, 1 week"}]]',
+      handoff: false,
+    })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply.mock.calls[0][0].systemPrompt).toContain('LEAD CAPTURE')
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'We can do that!' }),
+    )
+    expect(h.state.dealInserts).toHaveLength(1)
+    expect(h.state.dealInserts[0]).toMatchObject({
+      pipeline_id: 'pipe-1',
+      stage_id: 'stage-1',
+      conversation_id: 'conv-1',
+      contact_id: 'contact-1',
+      title: 'E-commerce site',
+      value: 5000,
+      currency: 'INR',
+    })
+  })
+
+  it('still records the lead when the chat is handed to a person', async () => {
+    h.generateReply.mockResolvedValue({
+      text: '[[LEAD: {"title": "E-commerce site", "value": 5000}]]',
+      handoff: true,
+    })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.dealInserts).toHaveLength(1)
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: AI_HANDOFF_MESSAGE }),
+    )
+  })
+
+  it('does not ask for leads when lead capture is off', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig())
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply.mock.calls[0][0].systemPrompt).not.toContain('LEAD CAPTURE')
+    expect(h.state.dealInserts).toHaveLength(0)
   })
 })
 

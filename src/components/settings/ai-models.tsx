@@ -358,7 +358,7 @@ export function AiModelsCard({
                       disabled={saving}
                     >
                       <SelectTrigger>
-                        <SelectValue />
+                        <SelectValue>{PROVIDER_LABEL[form.provider]}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {(Object.keys(PROVIDER_LABEL) as AiProvider[]).map((p) => (

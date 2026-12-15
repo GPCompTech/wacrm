@@ -2286,6 +2286,21 @@
       "apiKeyRequired": "Enter the API key",
       "queued": "{count, plural, one {# reply is} other {# replies are}} waiting for a model to be free."
     },
+    "aiLeads": {
+      "title": "Leads to sales pipeline",
+      "description": "When a customer shows real buying intent on WhatsApp (they want to buy or hire, share their needs with a budget or timeline, or ask how to pay), the AI creates a deal for them in this pipeline stage, linked to the chat. One open deal per chat; it is assigned to the hand-off agent if one is set.",
+      "enable": "Create deals for leads",
+      "pipeline": "Pipeline",
+      "stage": "Stage",
+      "choosePipeline": "Choose a pipeline",
+      "chooseStage": "Choose a stage",
+      "noPipelines": "Create a pipeline on the Pipelines page first.",
+      "save": "Save",
+      "saved": "Lead settings saved",
+      "saveFailed": "Failed to save the lead settings",
+      "loadFailed": "Failed to load the lead settings",
+      "loading": "Loading…"
+    },
     "aiBusinesses": {
       "title": "Businesses on this number",
       "description": "Use one WhatsApp number for several businesses or websites. When a customer writes, the AI works out which business they mean from their message or image and answers from that business's instructions and knowledge documents. If it can't tell, it greets them and asks with a button for each business.",
@@ -3027,6 +3042,13 @@
         "storedKeyReenter": "The saved key can't be used with this provider. Enter the key again.",
         "checkFailed": "Could not check the model with the provider: {message}",
         "nothingToUpdate": "Nothing to update"
+      },
+      "leads": {
+        "loadFailed": "Failed to load the lead settings",
+        "saveFailed": "Failed to save the lead settings",
+        "chooseStage": "Choose both a pipeline and a stage, or turn lead capture off",
+        "stageNotFound": "That stage is not in the chosen pipeline",
+        "setUpAiFirst": "Set up and save the AI agent first"
       }
     },
     "automations": {

@@ -2,6 +2,7 @@ import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
+import { extractLead, LEAD_CAPTURE_NOTE, saveLeadDeal, type CapturedLead } from './leads'
 import { AllModelsBusyError, failoverKind, generateWithFallback } from './model-chain'
 import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
@@ -406,6 +407,11 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     // business is still unclear).
     let baseNote: string | null = null
 
+    // Lead capture: the model flags real buying intent; we turn it into
+    // a deal (see `saveLeadDeal`).
+    const leadCaptureOn = !!(config.leadPipelineId && config.leadStageId)
+    let capturedLead: CapturedLead | null = null
+
     const logUsage = (
       usage: GenerateResult['usage'],
       used: GenerateResult['usedModel'] = undefined,
@@ -542,6 +548,21 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       handoff: handoff || !text,
     })
 
+    if (capturedLead && config.leadPipelineId && config.leadStageId) {
+      const outcome = await saveLeadDeal(db, {
+        accountId,
+        userId: configOwnerUserId,
+        conversationId,
+        contactId,
+        pipelineId: config.leadPipelineId,
+        stageId: config.leadStageId,
+        lead: capturedLead,
+        businessName: businesses.length > 1 ? (business?.name ?? null) : null,
+        assignTo: config.handoffAgentId,
+      })
+      console.info('[ai auto-reply] lead', { conversationId, outcome })
+    }
+
     if (handoff || !text) {
       // The model can't (or shouldn't) answer — hand it to a human.
       await handOff()
@@ -569,8 +590,11 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     /** Retrieve knowledge for `forBusiness` and generate one reply. */
     async function answerFor(
       forBusiness: AiBusiness | null,
-      extraNote: string | null = null,
+      note: string | null = null,
     ): Promise<GenerateResult & { knowledgeUsed: boolean }> {
+      const extraNote =
+        [note, leadCaptureOn ? LEAD_CAPTURE_NOTE : null].filter(Boolean).join('\n\n') ||
+        null
       // Ground the reply in the knowledge base (best-effort): that
       // business's documents plus the shared ones.
       const knowledge = await retrieveKnowledge(
@@ -608,7 +632,10 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
         messages,
       )
       logUsage(generated.usage, generated.usedModel)
-      return { ...generated, knowledgeUsed: knowledge.length > 0 }
+      // The lead marker is for us, never for the customer.
+      const { text: cleaned, lead } = extractLead(generated.text)
+      if (lead) capturedLead = lead
+      return { ...generated, text: cleaned, knowledgeUsed: knowledge.length > 0 }
     }
   } catch (err) {
     if (err instanceof AllModelsBusyError) {
