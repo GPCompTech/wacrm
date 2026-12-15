@@ -29,10 +29,26 @@ describe('extractLead', () => {
   })
 })
 
-function fakeDb(existing: { id: string; value: number }[]) {
-  const calls = { inserted: null as Record<string, unknown> | null, updated: null as Record<string, unknown> | null }
+function fakeDb(
+  existing: { id: string; value: number }[],
+  opts: { profileId?: string | null; rejectAssignee?: boolean } = {},
+) {
+  const calls = {
+    inserted: null as Record<string, unknown> | null,
+    updated: null as Record<string, unknown> | null,
+    inserts: [] as Record<string, unknown>[],
+  }
+  const profileId = 'profileId' in opts ? opts.profileId : 'profile-of-agent'
   const db = {
     from: (table: string) => {
+      if (table === 'profiles') {
+        const p = {
+          select: () => p,
+          eq: () => p,
+          maybeSingle: () => Promise.resolve({ data: profileId ? { id: profileId } : null, error: null }),
+        }
+        return p
+      }
       if (table === 'accounts') {
         return {
           select: () => ({
@@ -47,6 +63,10 @@ function fakeDb(existing: { id: string; value: number }[]) {
         eq: () => chain,
         limit: () => Promise.resolve({ data: existing, error: null }),
         insert: (row: Record<string, unknown>) => {
+          calls.inserts.push(row)
+          if (opts.rejectAssignee && row.assigned_to) {
+            return Promise.resolve({ error: { code: '23503', message: 'fk' } })
+          }
           calls.inserted = row
           return Promise.resolve({ error: null })
         },
@@ -87,8 +107,22 @@ describe('saveLeadDeal', () => {
       value: 5000,
       currency: 'INR',
       status: 'open',
-      assigned_to: 'agent',
+      assigned_to: 'profile-of-agent',
     })
+  })
+
+  it('leaves the deal unassigned when the hand-off user has no profile', async () => {
+    const { db, calls } = fakeDb([], { profileId: null })
+    expect(await saveLeadDeal(db, ARGS)).toBe('created')
+    expect(calls.inserted).toMatchObject({ assigned_to: null })
+  })
+
+  it('retries unassigned when the assignee is rejected', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { db, calls } = fakeDb([], { rejectAssignee: true })
+    expect(await saveLeadDeal(db, ARGS)).toBe('created')
+    expect(calls.inserts).toHaveLength(2)
+    expect(calls.inserted).toMatchObject({ assigned_to: null, title: 'GPCompTech: E-commerce website' })
   })
 
   it('does not create a second deal for the same chat', async () => {

@@ -170,11 +170,25 @@ export async function saveLeadDeal(
       .eq('id', args.accountId)
       .maybeSingle()
 
+    // The hand-off agent is stored as an auth user id, but deals.assigned_to
+    // references profiles.id: map it, and leave the deal unassigned if the
+    // user has no profile in this account.
+    let assignedProfileId: string | null = null
+    if (args.assignTo) {
+      const { data: profile } = await db
+        .from('profiles')
+        .select('id')
+        .eq('account_id', args.accountId)
+        .eq('user_id', args.assignTo)
+        .maybeSingle()
+      assignedProfileId = (profile as { id?: string } | null)?.id ?? null
+    }
+
     const title = args.businessName ? `${args.businessName}: ${args.lead.title}` : args.lead.title
     const notes = ['Created by the AI agent from a WhatsApp chat.', args.lead.summary]
       .filter(Boolean)
       .join('\n')
-    const { error } = await db.from('deals').insert({
+    const row = {
       account_id: args.accountId,
       user_id: args.userId,
       pipeline_id: args.pipelineId,
@@ -186,8 +200,14 @@ export async function saveLeadDeal(
       currency: (acct as { default_currency?: string } | null)?.default_currency ?? 'USD',
       notes,
       status: 'open',
-      assigned_to: args.assignTo ?? null,
-    })
+      assigned_to: assignedProfileId,
+    }
+    let { error } = await db.from('deals').insert(row)
+    // A bad assignee must never cost the lead: retry unassigned.
+    if (error && (error as { code?: string }).code === '23503' && row.assigned_to) {
+      console.warn('[ai leads] assignee rejected, saving the deal unassigned:', error.message)
+      ;({ error } = await db.from('deals').insert({ ...row, assigned_to: null }))
+    }
     if (error) throw error
     return 'created'
   } catch (err) {
