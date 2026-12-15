@@ -2,7 +2,15 @@ import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
-import { extractLead, LEAD_CAPTURE_NOTE, saveLeadDeal, type CapturedLead } from './leads'
+import {
+  buildLeadCheckPrompt,
+  extractLead,
+  hasOpenDeal,
+  LEAD_CAPTURE_NOTE,
+  parseLeadCheck,
+  saveLeadDeal,
+  type CapturedLead,
+} from './leads'
 import { AllModelsBusyError, failoverKind, generateWithFallback } from './model-chain'
 import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
@@ -548,6 +556,18 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       handoff: handoff || !text,
     })
 
+    // The reply carried no lead marker (weaker models often drop it, above
+    // all when handing off): check the chat for buying intent separately,
+    // once per chat — not when it already has an open deal.
+    if (
+      leadCaptureOn &&
+      !capturedLead &&
+      !isGreeting(latestUserMessage(messages)) &&
+      !(await hasOpenDeal(db, accountId, conversationId))
+    ) {
+      capturedLead = await checkForLead(accountId, config, business, messages, logUsage)
+    }
+
     if (capturedLead && config.leadPipelineId && config.leadStageId) {
       const outcome = await saveLeadDeal(db, {
         accountId,
@@ -715,6 +735,36 @@ async function classifyBusiness(
     return parseClassification(result.text, businesses)
   } catch (err) {
     console.warn('[ai auto-reply] business classification failed:', err)
+    return null
+  }
+}
+
+/**
+ * Ask the model whether the chat shows real buying intent. Null when it
+ * doesn't, or when the call fails (lead capture is best-effort).
+ */
+async function checkForLead(
+  accountId: string,
+  config: AiConfig,
+  business: AiBusiness | null,
+  messages: ChatMessage[],
+  logUsage: (
+    usage: GenerateResult['usage'],
+    used?: GenerateResult['usedModel'],
+  ) => void,
+): Promise<CapturedLead | null> {
+  try {
+    const result = await generateWithFallback({
+      accountId,
+      config,
+      systemPrompt: buildLeadCheckPrompt(business),
+      messages: classifierMessages(messages).map(({ role, content }) => ({ role, content })),
+      maxWaitMs: 0,
+    })
+    logUsage(result.usage, result.usedModel)
+    return parseLeadCheck(result.text)
+  } catch (err) {
+    console.warn('[ai auto-reply] lead check failed:', err)
     return null
   }
 }

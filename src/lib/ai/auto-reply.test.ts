@@ -891,6 +891,34 @@ describe('lead capture', () => {
     )
   })
 
+  it('checks the chat for a lead separately when the reply had no marker', async () => {
+    h.generateReply
+      .mockResolvedValueOnce({ text: '', handoff: true }) // the reply: hand off
+      .mockResolvedValueOnce({
+        text: '{"title": "Bakery e-commerce site", "value": 15000, "summary": "Rs 15k, 2 weeks"}',
+        handoff: false,
+      })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(2)
+    expect(h.generateReply.mock.calls[1][0].systemPrompt).toContain('check WhatsApp sales chats for leads')
+    expect(h.state.dealInserts).toHaveLength(1)
+    expect(h.state.dealInserts[0]).toMatchObject({ title: 'Bakery e-commerce site', value: 15000 })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: AI_HANDOFF_MESSAGE }),
+    )
+  })
+
+  it('creates no deal when the lead check finds no buying intent', async () => {
+    h.generateReply
+      .mockResolvedValueOnce({ text: 'We build websites!', handoff: false })
+      .mockResolvedValueOnce({ text: 'NONE', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.dealInserts).toHaveLength(0)
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'We build websites!' }),
+    )
+  })
+
   it('does not ask for leads when lead capture is off', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig())
     await dispatchInboundToAiReply(ARGS)

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { extractLead, saveLeadDeal } from './leads'
+import { extractLead, parseLeadCheck, saveLeadDeal } from './leads'
 
 describe('extractLead', () => {
   it('strips the marker and reads the lead', () => {
@@ -108,5 +108,20 @@ describe('saveLeadDeal', () => {
     const db = { from: () => { throw new Error('db down') } } as unknown as SupabaseClient
     vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(await saveLeadDeal(db, ARGS)).toBe('failed')
+  })
+})
+
+describe('parseLeadCheck', () => {
+  it('reads the JSON, also inside a code fence', () => {
+    expect(parseLeadCheck('```json\n{"title": "Website", "value": 15000}\n```')).toEqual({
+      title: 'Website',
+      value: 15000,
+      summary: '',
+    })
+  })
+  it('returns null for NONE or junk', () => {
+    expect(parseLeadCheck('NONE')).toBeNull()
+    expect(parseLeadCheck('none.')).toBeNull()
+    expect(parseLeadCheck('maybe')).toBeNull()
   })
 })

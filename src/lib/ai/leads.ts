@@ -43,7 +43,7 @@ export function extractLead(raw: string): { text: string; lead: CapturedLead | n
   return { text, lead }
 }
 
-function parseLead(json: string): CapturedLead | null {
+export function parseLead(json: string): CapturedLead | null {
   let data: unknown
   try {
     data = JSON.parse(json.trim())
@@ -64,6 +64,59 @@ function parseLead(json: string): CapturedLead | null {
     Number.isFinite(rawValue) && rawValue > 0 ? Math.min(Math.round(rawValue * 100) / 100, MAX_VALUE) : 0
   const summary = typeof d.summary === 'string' ? d.summary.trim().slice(0, 500) : ''
   return { title, value, summary }
+}
+
+/**
+ * System prompt for the separate lead check, used when the reply itself
+ * carried no lead marker (weaker models often drop it, above all when
+ * they hand off).
+ */
+export function buildLeadCheckPrompt(business: { name: string; description: string } | null): string {
+  const about = business
+    ? `The chat is with ${business.name}${business.description.trim() ? ` — ${business.description.trim()}` : ''}.\n`
+    : ''
+  return (
+    'You check WhatsApp sales chats for leads. ' +
+    about +
+    'Read the conversation. If the customer shows real buying intent — they want to buy, hire or enrol, they ' +
+    'describe what they need together with a budget, quantity or timeline, or they ask how to pay or proceed — ' +
+    'reply with ONLY this JSON on one line:\n' +
+    '{"title": "<what they want, in a few words>", "value": <their budget or the price of what they want, as a ' +
+    'plain number, or 0 if not known>, "summary": "<one line: needs, budget, timeline>"}\n' +
+    'Otherwise reply with exactly: NONE'
+  )
+}
+
+/** Read the lead check's answer: the JSON (maybe in a code fence), or null. */
+export function parseLeadCheck(raw: string): CapturedLead | null {
+  const text = raw.trim()
+  if (!text || /^none\b/i.test(text)) return null
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  return parseLead(text.slice(start, end + 1))
+}
+
+/** Does this conversation already have an open deal? (Errors → true, so
+ *  a failing lookup never causes a duplicate.) */
+export async function hasOpenDeal(
+  db: SupabaseClient,
+  accountId: string,
+  conversationId: string,
+): Promise<boolean> {
+  try {
+    const { data, error } = await db
+      .from('deals')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('conversation_id', conversationId)
+      .eq('status', 'open')
+      .limit(1)
+    if (error) return true
+    return (data ?? []).length > 0
+  } catch {
+    return true
+  }
 }
 
 export interface SaveLeadArgs {
