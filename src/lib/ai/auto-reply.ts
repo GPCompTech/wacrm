@@ -1,6 +1,7 @@
 import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
+import { broadcastTranscriptText, loadRecentBroadcast } from './broadcast-context'
 import { retrieveKnowledge } from './knowledge'
 import {
   buildLeadCheckPrompt,
@@ -68,6 +69,10 @@ interface DispatchArgs {
   /** Id of the button / list row the customer tapped, when the inbound
    *  is a tap. Only the business-choice buttons reach the bot. */
   interactiveReplyId?: string | null
+  /** The inbound is a tap on a quick-reply button of a template we sent
+   *  (its label is in the chat). The bot stands down if an
+   *  `interactive_reply` automation may answer it. */
+  templateButtonTap?: boolean
   /** Meta media id of an image the customer sent in this inbound. The
    *  bot downloads it and shows it to the model (vision). */
   inboundImageMediaId?: string | null
@@ -108,9 +113,9 @@ export async function dispatchInboundToAiReply(
     await clearPendingReply(args.conversationId)
     return
   }
-  // Every model is out of quota / down. Stay silent: if one is free again
-  // soon, wait for it here; otherwise queue the reply and send it once a
-  // model is free (see `retryDueAiReplies`).
+  // Every model is out of quota / down, or the account is over its reply
+  // rate. Stay silent: if there is room again soon, wait for it here;
+  // otherwise queue the reply and send it later (see `retryDueAiReplies`).
   const wait = busy.getTime() - Date.now()
   if (!args.pendingAttempts && wait <= IN_PROCESS_WAIT_MS) {
     await sleep(Math.max(0, wait) + 500)
@@ -268,7 +273,12 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       .select('id')
       .eq('account_id', accountId)
       .eq('is_active', true)
-      .in('trigger_type', ['new_message_received', 'keyword_match'])
+      .in(
+        'trigger_type',
+        args.templateButtonTap
+          ? ['new_message_received', 'keyword_match', 'interactive_reply']
+          : ['new_message_received', 'keyword_match'],
+      )
       .limit(1)
     if (autoResponders && autoResponders.length > 0) return
 
@@ -297,11 +307,31 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       else replyCount = 0
     }
 
+    // A broadcast the customer may be answering. It isn't stored as a
+    // chat message, so it is added to the transcript here (by time).
+    const broadcast = await loadRecentBroadcast(db, accountId, contactId)
+    const answeringBroadcast =
+      !!broadcast && (await isReplyToBroadcast(db, conversationId, broadcast.sentAt))
+    const broadcastMessage: ChatMessage | null = broadcast?.text
+      ? { role: 'assistant', content: broadcastTranscriptText(broadcast.text) }
+      : null
+
     // Our own fixed hand-off notices carry no information, and a model
     // that sees several of them tends to repeat the pattern — drop them.
-    const messages = (await buildConversationContext(db, conversationId)).filter(
-      (m) => !(m.role === 'assistant' && m.content === AI_HANDOFF_MESSAGE),
-    )
+    const messages = (
+      await buildConversationContext(
+        db,
+        conversationId,
+        undefined,
+        broadcast && broadcastMessage ? { at: broadcast.sentAt, message: broadcastMessage } : null,
+      )
+    ).filter((m) => !(m.role === 'assistant' && m.content === AI_HANDOFF_MESSAGE))
+    // A reply to the broadcast starts a new topic: what came before it
+    // is about something else.
+    if (answeringBroadcast && broadcastMessage) {
+      const at = messages.indexOf(broadcastMessage)
+      if (at > 0) messages.splice(0, at)
+    }
 
     /**
      * Stop auto-replying on this thread and hand it to a human: (a) pause
@@ -368,9 +398,27 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       business = null
       freshStart = true
     }
+    // Replying to a broadcast: answer for the business it was sent for
+    // (or, if none was chosen, work it out from the broadcast and reply).
+    if (answeringBroadcast) {
+      freshStart = false
+      const campaignBusiness = broadcast?.businessId
+        ? (businesses.find((b) => b.id === broadcast.businessId) ?? null)
+        : null
+      if (campaignBusiness) {
+        business = campaignBusiness
+        if (conv.ai_business_id !== campaignBusiness.id) {
+          await saveBusiness(db, conversationId, campaignBusiness.id)
+        }
+      } else if (businesses.length > 1) {
+        business = null
+      }
+    }
     const tapped = businessFromReplyId(interactiveReplyId, businesses)
     if (tapped) {
       business = tapped
+      // The tap's label is in the transcript; say it in words instead.
+      if (messages.at(-1)?.role === 'user') messages.pop()
       messages.push({ role: 'user', content: `I'd like to know about ${tapped.name}.` })
       await saveBusiness(db, conversationId, tapped.id)
     } else if (interactiveReplyId) {
@@ -382,17 +430,19 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a
     // marketing blast landing 200 replies at once) so we never run the
-    // owner's key past the provider's rate limit. Over the limit → skip
-    // the auto-reply; the inbound still sits in the inbox for a human.
+    // owner's key past the provider's rate limit. Over the limit → the
+    // reply waits (like when every model is busy) and is sent once there
+    // is room, spread over the next minute so a queue doesn't come back
+    // all at once.
     const acctLimit = checkRateLimit(
       `ai-autoreply:${accountId}`,
       RATE_LIMITS.aiAutoReplyAccount,
     )
     if (!acctLimit.success) {
       console.warn(
-        `[ai auto-reply] account ${accountId} hit the per-account rate limit — skipping this inbound.`,
+        `[ai auto-reply] account ${accountId} hit the per-account rate limit — replying later.`,
       )
-      return
+      return new Date(acctLimit.reset + Math.floor(Math.random() * 60_000))
     }
 
     // Every gate has passed — we're committed to attempting a reply, so
@@ -441,7 +491,10 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
     if (businesses.length > 0 && !business) {
       if (businesses.length === 1) {
         business = businesses[0]
-      } else if (!isGreeting(latestUserMessage(messages))) {
+      } else if (
+        !isGreeting(latestUserMessage(messages)) ||
+        (answeringBroadcast && !!broadcastMessage)
+      ) {
         // After a long silence, judge by the new message alone — the old
         // history is about the previous enquiry.
         const recent = freshStart ? messages.slice(-1) : messages
@@ -568,14 +621,21 @@ async function runAutoReply(args: DispatchArgs): Promise<Date | void> {
       capturedLead = await checkForLead(accountId, config, business, messages, logUsage)
     }
 
-    if (capturedLead && config.leadPipelineId && config.leadStageId) {
+    // A business can send its leads to its own pipeline.
+    const leadTarget =
+      business?.leadPipelineId && business.leadStageId
+        ? { pipelineId: business.leadPipelineId, stageId: business.leadStageId }
+        : config.leadPipelineId && config.leadStageId
+          ? { pipelineId: config.leadPipelineId, stageId: config.leadStageId }
+          : null
+    if (capturedLead && leadTarget) {
       const outcome = await saveLeadDeal(db, {
         accountId,
         userId: configOwnerUserId,
         conversationId,
         contactId,
-        pipelineId: config.leadPipelineId,
-        stageId: config.leadStageId,
+        pipelineId: leadTarget.pipelineId,
+        stageId: leadTarget.stageId,
         lead: capturedLead,
         businessName: businesses.length > 1 ? (business?.name ?? null) : null,
         assignTo: config.handoffAgentId,
@@ -850,6 +910,26 @@ async function returnedAfterSilence(
   if (error || !data || data.length < 2) return false
   const previous = Date.parse((data[1] as { created_at: string }).created_at)
   return Number.isFinite(previous) && Date.now() - previous > BUSINESS_RESET_AFTER_MS
+}
+
+/**
+ * Is the customer's latest message their first one since the broadcast
+ * (i.e. a reply to it)?
+ */
+async function isReplyToBroadcast(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+  sentAt: string,
+): Promise<boolean> {
+  const { data, error } = await db
+    .from('messages')
+    .select('id')
+    .eq('conversation_id', conversationId)
+    .eq('sender_type', 'customer')
+    .gt('created_at', sentAt)
+    .limit(2)
+  if (error || !Array.isArray(data)) return false
+  return data.length === 1
 }
 
 async function hasNewerInbound(

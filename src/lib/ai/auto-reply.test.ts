@@ -14,7 +14,11 @@ const h = vi.hoisted(() => ({
   sendTypingIndicator: vi.fn(),
   getMediaUrl: vi.fn(),
   downloadMedia: vi.fn(),
+  loadRecentBroadcast: vi.fn(),
   state: {
+    rateOk: true as boolean,
+    automationTriggerTypes: [] as string[][],
+    sinceBroadcast: [] as { id: string }[],
     businesses: [] as Record<string, unknown>[],
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
@@ -32,11 +36,18 @@ const h = vi.hoisted(() => ({
 vi.mock('./config', () => ({ loadAiConfig: h.loadAiConfig }))
 vi.mock('./context', () => ({ buildConversationContext: h.buildConversationContext }))
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
+vi.mock('./broadcast-context', () => ({
+  loadRecentBroadcast: h.loadRecentBroadcast,
+  broadcastTranscriptText: (text: string) => `[Broadcast] ${text}`,
+}))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
 // The per-account throttle is in-memory and shared by every test here;
 // it is not what these tests are about.
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: () => ({ success: true }),
+  checkRateLimit: () =>
+    h.state.rateOk
+      ? { success: true }
+      : { success: false, reset: Date.now() + 10 * 60_000 },
   RATE_LIMITS: { aiAutoReplyAccount: { limit: 30, windowMs: 60_000 } },
 }))
 vi.mock('@/lib/flows/meta-send', () => ({
@@ -58,7 +69,10 @@ vi.mock('./admin-client', () => ({
         const chain = {
           select: () => chain,
           eq: () => chain,
-          in: () => chain,
+          in: (_col: string, types: string[]) => {
+            h.state.automationTriggerTypes.push(types)
+            return chain
+          },
           limit: () =>
             Promise.resolve({ data: h.state.autoResponders, error: null }),
         }
@@ -118,12 +132,20 @@ vi.mock('./admin-client', () => ({
         }
       }
       if (table === 'messages') {
+        let sinceBroadcast = false
         const chain = {
           select: () => chain,
           eq: () => chain,
+          gt: () => {
+            sinceBroadcast = true
+            return chain
+          },
           order: () => chain,
           limit: () =>
-            Promise.resolve({ data: h.state.latestInbound, error: null }),
+            Promise.resolve({
+              data: sinceBroadcast ? h.state.sinceBroadcast : h.state.latestInbound,
+              error: null,
+            }),
         }
         return chain
       }
@@ -186,6 +208,10 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  h.state.rateOk = true
+  h.state.automationTriggerTypes = []
+  h.state.sinceBroadcast = []
+  h.loadRecentBroadcast.mockResolvedValue(null)
   h.state.pendingUpserts = []
   h.state.pendingDeletes = 0
   h.state.dealInserts = []
@@ -927,3 +953,123 @@ describe('lead capture', () => {
   })
 })
 
+
+describe('replies to a broadcast', () => {
+  const SENT_AT = '2026-12-15T05:00:00.000Z'
+  beforeEach(() => {
+    h.state.businesses = [GPC, CBSE]
+    // The chat was about GPCompTech before the CBSE campaign.
+    h.state.conv = { ...h.state.conv, ai_business_id: 'biz-gpc' }
+    h.state.sinceBroadcast = [{ id: 'm-reply' }] // this reply only
+    h.buildConversationContext.mockImplementation(
+      async (_db: unknown, _id: unknown, _limit: unknown, extra?: { message: unknown }) => [
+        { role: 'user', content: 'Old question about websites' },
+        { role: 'assistant', content: 'Old answer' },
+        ...(extra ? [extra.message] : []),
+        { role: 'user', content: 'Yes, interested' },
+      ],
+    )
+  })
+
+  it('answers for the campaign business and sees the broadcast, not the old topic', async () => {
+    h.loadRecentBroadcast.mockResolvedValue({
+      sentAt: SENT_AT,
+      text: 'New Class 10 notes are out!',
+      businessId: 'biz-cbse',
+    })
+    h.generateReply.mockResolvedValueOnce({ text: 'Great! The bundle is Rs 499.', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).toHaveBeenCalledTimes(1) // no classifier, no welcome
+    const call = h.generateReply.mock.calls[0][0]
+    expect(call.systemPrompt).toContain('Class 10 bundle is Rs 499.')
+    expect(call.messages).toEqual([
+      { role: 'assistant', content: '[Broadcast] New Class 10 notes are out!' },
+      { role: 'user', content: 'Yes, interested' },
+    ])
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Great! The bundle is Rs 499.' }),
+    )
+  })
+
+  it('keeps the chat business on later messages', async () => {
+    h.state.sinceBroadcast = [{ id: 'm-reply' }, { id: 'm-later' }]
+    h.loadRecentBroadcast.mockResolvedValue({
+      sentAt: SENT_AT,
+      text: 'New Class 10 notes are out!',
+      businessId: 'biz-cbse',
+    })
+    await dispatchInboundToAiReply(ARGS)
+    const call = h.generateReply.mock.calls[0][0]
+    expect(call.systemPrompt).toContain('We build websites.')
+    expect(h.state.updatePayload?.ai_business_id).toBeUndefined()
+  })
+
+  it('works out the business from the broadcast when none was chosen, even for "ok"', async () => {
+    h.buildConversationContext.mockImplementation(
+      async (_db: unknown, _id: unknown, _limit: unknown, extra?: { message: unknown }) => [
+        ...(extra ? [extra.message] : []),
+        { role: 'user', content: 'ok' },
+      ],
+    )
+    h.loadRecentBroadcast.mockResolvedValue({
+      sentAt: SENT_AT,
+      text: 'CBSEMadeEasy: new Class 10 notes are out!',
+      businessId: null,
+    })
+    h.generateReply
+      .mockResolvedValueOnce({ text: '2', handoff: false }) // classifier → CBSE
+      .mockResolvedValueOnce({ text: 'Here are the details.', handoff: false })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply.mock.calls[0][0].messages[0].content).toContain('CBSEMadeEasy')
+    expect(h.state.updatePayload).toMatchObject({ ai_business_id: 'biz-cbse' })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Here are the details.' }),
+    )
+  })
+
+  it('sends leads to the business pipeline when it has one', async () => {
+    h.state.businesses = [GPC, { ...CBSE, lead_pipeline_id: 'pipe-cbse', lead_stage_id: 'stage-cbse' }]
+    h.loadAiConfig.mockResolvedValue(aiConfig({ leadPipelineId: 'pipe-1', leadStageId: 'stage-1' }))
+    h.loadRecentBroadcast.mockResolvedValue({ sentAt: SENT_AT, text: 'Notes!', businessId: 'biz-cbse' })
+    h.generateReply.mockResolvedValueOnce({
+      text: 'Sure!\n[[LEAD: {"title": "Class 10 notes", "value": 499}]]',
+      handoff: false,
+    })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.dealInserts[0]).toMatchObject({
+      pipeline_id: 'pipe-cbse',
+      stage_id: 'stage-cbse',
+      title: 'CBSEMadeEasy: Class 10 notes',
+    })
+  })
+})
+
+describe('bursts and template buttons', () => {
+  it('queues the reply instead of skipping it when over the account rate', async () => {
+    h.state.rateOk = false
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'What is the price?' }])
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.state.pendingUpserts).toHaveLength(1)
+    expect(h.state.pendingUpserts[0]).toMatchObject({ conversation_id: 'conv-1' })
+  })
+
+  it('stands down on a template button tap when a button automation may answer', async () => {
+    h.state.autoResponders = [{ id: 'auto-1' }]
+    await dispatchInboundToAiReply({ ...ARGS, templateButtonTap: true })
+    expect(h.state.automationTriggerTypes[0]).toContain('interactive_reply')
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('answers a template button tap otherwise', async () => {
+    h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'Know more' }])
+    await dispatchInboundToAiReply({ ...ARGS, templateButtonTap: true })
+    expect(h.generateReply.mock.calls[0][0].messages.at(-1)).toEqual({
+      role: 'user',
+      content: 'Know more',
+    })
+    expect(h.engineSendText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Hello!' }))
+  })
+})

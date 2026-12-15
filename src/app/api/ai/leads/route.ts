@@ -16,7 +16,7 @@ const t = getT('Api')
 export async function GET() {
   try {
     const { supabase, accountId } = await getCurrentAccount()
-    const [config, pipelines] = await Promise.all([
+    const [config, pipelines, businesses] = await Promise.all([
       supabase
         .from('ai_configs')
         .select('lead_pipeline_id, lead_stage_id')
@@ -27,9 +27,16 @@ export async function GET() {
         .select('id, name, pipeline_stages(id, name, position)')
         .eq('account_id', accountId)
         .order('created_at', { ascending: true }),
+      supabase
+        .from('ai_businesses')
+        .select('id, name, lead_pipeline_id, lead_stage_id')
+        .eq('account_id', accountId)
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
     ])
-    if (config.error || pipelines.error) {
-      console.error('[ai/leads GET] error:', config.error ?? pipelines.error)
+    if (config.error || pipelines.error || businesses.error) {
+      console.error('[ai/leads GET] error:', config.error ?? pipelines.error ?? businesses.error)
       return NextResponse.json({ error: t('ai.leads.loadFailed') }, { status: 500 })
     }
     type Row = {
@@ -46,15 +53,48 @@ export async function GET() {
         name: p.name,
         stages: [...(p.pipeline_stages ?? [])].sort((a, b) => a.position - b.position),
       })),
+      // Per-business destination (both null = the account default above).
+      businesses: (
+        (businesses.data ?? []) as {
+          id: string
+          name: string
+          lead_pipeline_id: string | null
+          lead_stage_id: string | null
+        }[]
+      ).map((b) => ({
+        id: b.id,
+        name: b.name,
+        pipeline_id: b.lead_pipeline_id,
+        stage_id: b.lead_stage_id,
+      })),
     })
   } catch (err) {
     return toErrorResponse(err)
   }
 }
 
+/** Is the stage in that pipeline, and the pipeline this account's? */
+async function stageBelongs(
+  supabase: Awaited<ReturnType<typeof requireRole>>['supabase'],
+  accountId: string,
+  pipelineId: string,
+  stageId: string,
+): Promise<boolean> {
+  const { data } = await supabase
+    .from('pipeline_stages')
+    .select('id, pipelines!inner(id, account_id)')
+    .eq('id', stageId)
+    .eq('pipeline_id', pipelineId)
+    .eq('pipelines.account_id', accountId)
+    .maybeSingle()
+  return !!data
+}
+
 /**
  * PUT /api/ai/leads (admin+) — { pipeline_id, stage_id } to turn lead
- * capture on, or both null to turn it off.
+ * capture on, or both null to turn it off. Optional `businesses`:
+ * [{ id, pipeline_id, stage_id }] sends a business's leads to its own
+ * pipeline (both null = the account default).
  */
 export async function PUT(request: Request) {
   try {
@@ -65,6 +105,7 @@ export async function PUT(request: Request) {
     const body = (await request.json().catch(() => null)) as {
       pipeline_id?: unknown
       stage_id?: unknown
+      businesses?: unknown
     } | null
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: t('common.invalidRequestBody') }, { status: 400 })
@@ -75,18 +116,26 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: t('ai.leads.chooseStage') }, { status: 400 })
     }
 
-    if (pipelineId && stageId) {
-      // The stage must be in that pipeline, and the pipeline ours (RLS
-      // already limits the read to this account's pipelines).
-      const { data: stage } = await supabase
-        .from('pipeline_stages')
-        .select('id, pipelines!inner(id, account_id)')
-        .eq('id', stageId)
-        .eq('pipeline_id', pipelineId)
-        .eq('pipelines.account_id', accountId)
-        .maybeSingle()
-      if (!stage) {
-        return NextResponse.json({ error: t('ai.leads.stageNotFound') }, { status: 400 })
+    if (pipelineId && stageId && !(await stageBelongs(supabase, accountId, pipelineId, stageId))) {
+      return NextResponse.json({ error: t('ai.leads.stageNotFound') }, { status: 400 })
+    }
+
+    // Per-business destinations, all checked before anything is saved.
+    const perBusiness: { id: string; pipelineId: string | null; stageId: string | null }[] = []
+    if (Array.isArray(body.businesses)) {
+      for (const raw of body.businesses as unknown[]) {
+        if (!raw || typeof raw !== 'object') continue
+        const b = raw as Record<string, unknown>
+        if (typeof b.id !== 'string' || !b.id) continue
+        const bp = typeof b.pipeline_id === 'string' && b.pipeline_id ? b.pipeline_id : null
+        const bs = typeof b.stage_id === 'string' && b.stage_id ? b.stage_id : null
+        if (!!bp !== !!bs) {
+          return NextResponse.json({ error: t('ai.leads.chooseStage') }, { status: 400 })
+        }
+        if (bp && bs && !(await stageBelongs(supabase, accountId, bp, bs))) {
+          return NextResponse.json({ error: t('ai.leads.stageNotFound') }, { status: 400 })
+        }
+        perBusiness.push({ id: b.id, pipelineId: bp, stageId: bs })
       }
     }
 
@@ -102,6 +151,17 @@ export async function PUT(request: Request) {
     }
     if (!data) {
       return NextResponse.json({ error: t('ai.leads.setUpAiFirst') }, { status: 400 })
+    }
+    for (const b of perBusiness) {
+      const { error: bizErr } = await supabase
+        .from('ai_businesses')
+        .update({ lead_pipeline_id: b.pipelineId, lead_stage_id: b.stageId })
+        .eq('id', b.id)
+        .eq('account_id', accountId)
+      if (bizErr) {
+        console.error('[ai/leads PUT] business error:', bizErr)
+        return NextResponse.json({ error: t('ai.leads.saveFailed') }, { status: 500 })
+      }
     }
     return NextResponse.json({ success: true })
   } catch (err) {

@@ -8,6 +8,13 @@ import { MessageTemplate } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -29,7 +36,15 @@ interface Step4Props {
   onBack: () => void;
   isProcessing: boolean;
   progress: number;
+  /** Businesses on this number (the AI's). With more than one, the
+   *  broadcast can say which one it is for, so the AI answers replies
+   *  for that business. */
+  businesses?: { id: string; name: string }[];
+  businessId?: string;
+  onBusinessChange?: (id: string) => void;
 }
+
+const NO_BUSINESS = '__none__';
 
 export function Step4ScheduleSend({
   name,
@@ -41,6 +56,9 @@ export function Step4ScheduleSend({
   onBack,
   isProcessing,
   progress,
+  businesses = [],
+  businessId = '',
+  onBusinessChange,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
   const locale = useLocale();
@@ -97,6 +115,35 @@ export function Step4ScheduleSend({
           className="border-border bg-muted text-foreground placeholder:text-muted-foreground"
         />
       </div>
+
+      {/* Which business the AI should answer replies for */}
+      {businesses.length > 1 && onBusinessChange && (
+        <div>
+          <label className="mb-1.5 block text-sm font-medium text-foreground">
+            {t('scheduleSend.business')}
+          </label>
+          <Select
+            value={businessId || NO_BUSINESS}
+            onValueChange={(v) => onBusinessChange(!v || v === NO_BUSINESS ? '' : v)}
+          >
+            <SelectTrigger className="border-border bg-muted text-foreground">
+              <SelectValue>
+                {businesses.find((b) => b.id === businessId)?.name ??
+                  t('scheduleSend.businessNone')}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NO_BUSINESS}>{t('scheduleSend.businessNone')}</SelectItem>
+              {businesses.map((b) => (
+                <SelectItem key={b.id} value={b.id}>
+                  {b.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="mt-1 text-xs text-muted-foreground">{t('scheduleSend.businessHelp')}</p>
+        </div>
+      )}
 
       {/* Summary Card */}
       <div className="rounded-xl border border-border bg-card/50 p-4 space-y-3">

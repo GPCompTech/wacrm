@@ -1124,7 +1124,10 @@
         "estimatedReach": "Alcance estimado",
         "language": "Idioma",
         "confirmTitle": "Confirmar difusión",
-        "confirmDesc": "Estás a punto de enviar esta difusión a <b>{count, number}</b> {count, plural, =1 {contacto} other {contactos}} con la plantilla <b>{template}</b>. Esta acción no se puede deshacer."
+        "confirmDesc": "Estás a punto de enviar esta difusión a <b>{count, number}</b> {count, plural, =1 {contacto} other {contactos}} con la plantilla <b>{template}</b>. Esta acción no se puede deshacer.",
+        "business": "Business (for AI replies)",
+        "businessNone": "Not set: the AI works it out",
+        "businessHelp": "When a recipient replies, the AI agent answers for this business and knows what the broadcast said."
       }
     },
     "sending": {
@@ -2299,7 +2302,10 @@
       "saved": "Lead settings saved",
       "saveFailed": "Failed to save the lead settings",
       "loadFailed": "Failed to load the lead settings",
-      "loading": "Loading…"
+      "loading": "Loading…",
+      "perBusinessTitle": "Pipeline per business",
+      "perBusinessHelp": "Send a business's leads to its own pipeline. \"Same as above\" uses the pipeline chosen above.",
+      "sameAsAbove": "Same as above"
     },
     "aiBusinesses": {
       "title": "Businesses on this number",

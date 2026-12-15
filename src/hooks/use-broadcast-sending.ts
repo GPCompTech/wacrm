@@ -52,6 +52,8 @@ interface BroadcastPayload {
    * falls back to the template's stored URL only when this is empty.
    */
   headerMediaUrl?: string;
+  /** The AI business this campaign is for (replies are answered for it). */
+  aiBusinessId?: string | null;
 }
 
 export type BroadcastSendInterruption = 'lease_lost' | 'lease_error';
@@ -332,6 +334,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           template_name: payload.template.name,
           template_language: payload.template.language ?? 'en_US',
           template_variables: payload.variables,
+          ai_business_id: payload.aiBusinessId ?? null,
           audience_filter: {
             type: payload.audience.type,
             tagIds: payload.audience.tagIds,

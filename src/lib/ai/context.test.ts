@@ -66,3 +66,42 @@ describe('buildConversationContext', () => {
     ])
   })
 })
+
+describe('buildConversationContext — taps and the broadcast', () => {
+  it("keeps a customer's button tap label but not our own interactive messages", async () => {
+    const out = await buildConversationContext(
+      fakeDb([
+        { sender_type: 'customer', content_type: 'interactive', content_text: 'Know more' },
+        { sender_type: 'bot', content_type: 'interactive', content_text: 'Pick one' },
+      ]),
+      'conv-1',
+    )
+    expect(out).toEqual([{ role: 'user', content: 'Know more' }])
+  })
+
+  it('places the broadcast by time', async () => {
+    const broadcast = { role: 'assistant' as const, content: 'Notes are out!' }
+    const out = await buildConversationContext(
+      fakeDb([
+        { sender_type: 'customer', content_text: 'Yes', created_at: '2026-12-15T06:00:00+00:00' },
+        { sender_type: 'bot', content_text: 'Old answer', created_at: '2026-12-10T06:00:00+00:00' },
+      ]),
+      'conv-1',
+      20,
+      { at: '2026-12-15T05:00:00.000Z', message: broadcast },
+    )
+    expect(out).toEqual([
+      { role: 'assistant', content: 'Old answer' },
+      broadcast,
+      { role: 'user', content: 'Yes' },
+    ])
+  })
+
+  it('leaves the broadcast out when there is nothing else to reply to', async () => {
+    const out = await buildConversationContext(fakeDb([]), 'conv-1', 20, {
+      at: '2026-12-15T05:00:00.000Z',
+      message: { role: 'assistant', content: 'Notes are out!' },
+    })
+    expect(out).toEqual([])
+  })
+})

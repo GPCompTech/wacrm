@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
@@ -36,6 +36,27 @@ export default function NewBroadcastPage() {
   >({});
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
   const [name, setName] = useState('');
+  const [businesses, setBusinesses] = useState<{ id: string; name: string }[]>([]);
+  const [businessId, setBusinessId] = useState('');
+
+  // The AI's businesses, so the broadcast can say which one it is for.
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    void createClient()
+      .from('ai_businesses')
+      .select('id, name')
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true })
+      .then(({ data }) => {
+        if (!cancelled) setBusinesses((data as { id: string; name: string }[] | null) ?? []);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
 
   async function handleSend() {
     if (!template) return;
@@ -54,6 +75,7 @@ export default function NewBroadcastPage() {
         },
         variables,
         headerMediaUrl,
+        aiBusinessId: businessId || null,
       });
       if (interruption === 'lease_lost') toast.warning(t('toastSendTakenOver'));
       if (interruption === 'lease_error') toast.error(t('toastSendInterrupted'));
@@ -107,6 +129,7 @@ export default function NewBroadcastPage() {
         tagIds: audience.tagIds,
         countryCode: audience.countryCode,
       },
+      ai_business_id: businessId || null,
       status: 'draft',
       total_recipients: 0,
       sent_count: 0,
@@ -221,6 +244,9 @@ export default function NewBroadcastPage() {
               onBack={() => setCurrentStep(2)}
               isProcessing={isProcessing}
               progress={progress}
+              businesses={businesses}
+              businessId={businessId}
+              onBusinessChange={setBusinessId}
             />
           )}
         </div>

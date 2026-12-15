@@ -958,13 +958,18 @@ async function processMessage(
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
   //
-  // Two non-text inbounds also reach it: a tap on one of the bot's own
-  // "which business?" buttons, and an image (with or without a caption),
-  // which a vision model can read.
+  // Three non-text inbounds also reach it: a tap on one of the bot's own
+  // "which business?" buttons, a tap on a quick-reply button of a
+  // template we sent (e.g. "Know more" on a broadcast — answered like the
+  // customer had typed the label), and an image (with or without a
+  // caption), which a vision model can read.
   const isImage = message.type === 'image' && !!message.image?.id
-  const aiMayAnswer = interactiveReplyId
-    ? isBusinessReplyId(interactiveReplyId)
-    : !!inboundText.trim() || isImage
+  const isTemplateButton = message.type === 'button'
+  const aiMayAnswer = isTemplateButton
+    ? !!inboundText.trim()
+    : interactiveReplyId
+      ? isBusinessReplyId(interactiveReplyId)
+      : !!inboundText.trim() || isImage
   if (!contentConsumed && aiMayAnswer) {
     await dispatchInboundToAiReply({
       accountId,
@@ -974,7 +979,10 @@ async function processMessage(
       // Lets the bot show "typing…" (and mark the message read) while
       // the reply is generated.
       inboundMessageId: message.id,
-      interactiveReplyId,
+      // A template button's payload means nothing to the bot; its label
+      // is in the chat like typed text.
+      interactiveReplyId: isTemplateButton ? null : interactiveReplyId,
+      templateButtonTap: isTemplateButton,
       inboundImageMediaId: isImage ? message.image!.id : null,
     })
   }

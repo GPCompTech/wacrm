@@ -20,6 +20,10 @@ export interface AiBusiness {
   description: string
   /** Business-specific instructions for replies. */
   instructions: string
+  /** Where the bot puts deals for this business's leads; null = the
+   *  account default. */
+  leadPipelineId?: string | null
+  leadStageId?: string | null
 }
 
 /** Prefix of the id we put on each business-choice button / list row,
@@ -124,6 +128,8 @@ interface BusinessRow {
   button_label: string
   description: string | null
   instructions: string | null
+  lead_pipeline_id?: string | null
+  lead_stage_id?: string | null
 }
 
 /** The account's active businesses, in display order. Never throws: a
@@ -135,7 +141,7 @@ export async function loadActiveBusinesses(
   try {
     const { data, error } = await db
       .from('ai_businesses')
-      .select('id, name, button_label, description, instructions')
+      .select('id, name, button_label, description, instructions, lead_pipeline_id, lead_stage_id')
       .eq('account_id', accountId)
       .eq('is_active', true)
       .order('sort_order', { ascending: true })
@@ -147,6 +153,8 @@ export async function loadActiveBusinesses(
       buttonLabel: r.button_label,
       description: r.description ?? '',
       instructions: r.instructions ?? '',
+      leadPipelineId: r.lead_pipeline_id ?? null,
+      leadStageId: r.lead_stage_id ?? null,
     }))
   } catch {
     return []

@@ -28,6 +28,16 @@ interface PipelineOption {
   stages: { id: string; name: string }[];
 }
 
+interface BusinessTarget {
+  id: string;
+  name: string;
+  pipelineId: string;
+  stageId: string;
+}
+
+/** "Same pipeline as above" in a business's pipeline choice. */
+const DEFAULT_PIPELINE = '__default__';
+
 /**
  * Lead capture: the AI creates a deal in the chosen pipeline stage when a
  * customer shows real buying intent.
@@ -46,6 +56,7 @@ export function AiLeadsCard({
   const [pipelineId, setPipelineId] = useState('');
   const [stageId, setStageId] = useState('');
   const [pipelines, setPipelines] = useState<PipelineOption[]>([]);
+  const [businesses, setBusinesses] = useState<BusinessTarget[]>([]);
   const loadedAccountIdRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
@@ -61,6 +72,21 @@ export function AiLeadsCard({
       setEnabled(!!data.stage_id);
       setPipelineId(data.pipeline_id ?? '');
       setStageId(data.stage_id ?? '');
+      setBusinesses(
+        (
+          (data.businesses ?? []) as {
+            id: string;
+            name: string;
+            pipeline_id: string | null;
+            stage_id: string | null;
+          }[]
+        ).map((b) => ({
+          id: b.id,
+          name: b.name,
+          pipelineId: b.pipeline_id ?? '',
+          stageId: b.stage_id ?? '',
+        })),
+      );
     } catch {
       toast.error(t('loadFailed'));
     } finally {
@@ -75,9 +101,15 @@ export function AiLeadsCard({
   }, [accountId, load]);
 
   const stages = pipelines.find((p) => p.id === pipelineId)?.stages ?? [];
+  const stagesOf = (id: string) => pipelines.find((p) => p.id === id)?.stages ?? [];
+  const setBusinessTarget = (id: string, patch: Partial<BusinessTarget>) =>
+    setBusinesses((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
 
   const save = async () => {
-    if (enabled && (!pipelineId || !stageId)) {
+    if (
+      enabled &&
+      (!pipelineId || !stageId || businesses.some((b) => b.pipelineId && !b.stageId))
+    ) {
       toast.error(t('chooseStage'));
       return;
     }
@@ -86,11 +118,20 @@ export function AiLeadsCard({
       const res = await fetch('/api/ai/leads', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          enabled
+        body: JSON.stringify({
+          ...(enabled
             ? { pipeline_id: pipelineId, stage_id: stageId }
-            : { pipeline_id: null, stage_id: null },
-        ),
+            : { pipeline_id: null, stage_id: null }),
+          ...(businesses.length > 1
+            ? {
+                businesses: businesses.map((b) => ({
+                  id: b.id,
+                  pipeline_id: b.pipelineId || null,
+                  stage_id: b.pipelineId ? b.stageId || null : null,
+                })),
+              }
+            : {}),
+        }),
       });
       const data = await res.json();
       if (res.ok) toast.success(t('saved'));
@@ -182,6 +223,76 @@ export function AiLeadsCard({
                   </div>
                 </div>
               ))}
+
+            {enabled && pipelines.length > 0 && businesses.length > 1 && (
+              <div className="space-y-3 border-t pt-4">
+                <div>
+                  <p className="text-sm font-medium">{t('perBusinessTitle')}</p>
+                  <p className="text-xs text-muted-foreground">{t('perBusinessHelp')}</p>
+                </div>
+                {businesses.map((b) => {
+                  const bStages = stagesOf(b.pipelineId);
+                  return (
+                    <div key={b.id} className="grid items-end gap-3 sm:grid-cols-3">
+                      <p className="text-sm font-medium sm:pb-2">{b.name}</p>
+                      <div className="space-y-2">
+                        <Label className="text-xs text-muted-foreground">{t('pipeline')}</Label>
+                        <Select
+                          value={b.pipelineId || DEFAULT_PIPELINE}
+                          onValueChange={(v) => {
+                            const id = !v || v === DEFAULT_PIPELINE ? '' : v;
+                            setBusinessTarget(b.id, {
+                              pipelineId: id,
+                              stageId: id ? (stagesOf(id)[0]?.id ?? '') : '',
+                            });
+                          }}
+                          disabled={disabled}
+                        >
+                          <SelectTrigger>
+                            <SelectValue>
+                              {pipelines.find((p) => p.id === b.pipelineId)?.name ??
+                                t('sameAsAbove')}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={DEFAULT_PIPELINE}>{t('sameAsAbove')}</SelectItem>
+                            {pipelines.map((p) => (
+                              <SelectItem key={p.id} value={p.id}>
+                                {p.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label className="text-xs text-muted-foreground">{t('stage')}</Label>
+                        <Select
+                          value={b.stageId}
+                          onValueChange={(v) => setBusinessTarget(b.id, { stageId: v ?? '' })}
+                          disabled={disabled || !b.pipelineId}
+                        >
+                          <SelectTrigger>
+                            <SelectValue>
+                              {b.pipelineId
+                                ? (bStages.find((st) => st.id === b.stageId)?.name ??
+                                  t('chooseStage'))
+                                : '—'}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            {bStages.map((st) => (
+                              <SelectItem key={st.id} value={st.id}>
+                                {st.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {canEdit && (
               <div className="flex justify-end">

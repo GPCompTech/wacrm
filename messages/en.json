@@ -1124,7 +1124,10 @@
         "estimatedReach": "Estimated Reach",
         "language": "Language",
         "confirmTitle": "Confirm Broadcast",
-        "confirmDesc": "You are about to send this broadcast to <b>{count, number}</b> {count, plural, =1 {contact} other {contacts}} using the <b>{template}</b> template. This action cannot be undone."
+        "confirmDesc": "You are about to send this broadcast to <b>{count, number}</b> {count, plural, =1 {contact} other {contacts}} using the <b>{template}</b> template. This action cannot be undone.",
+        "business": "Business (for AI replies)",
+        "businessNone": "Not set: the AI works it out",
+        "businessHelp": "When a recipient replies, the AI agent answers for this business and knows what the broadcast said."
       }
     },
     "sending": {
@@ -2299,7 +2302,10 @@
       "saved": "Lead settings saved",
       "saveFailed": "Failed to save the lead settings",
       "loadFailed": "Failed to load the lead settings",
-      "loading": "Loading…"
+      "loading": "Loading…",
+      "perBusinessTitle": "Pipeline per business",
+      "perBusinessHelp": "Send a business's leads to its own pipeline. \"Same as above\" uses the pipeline chosen above.",
+      "sameAsAbove": "Same as above"
     },
     "aiBusinesses": {
       "title": "Businesses on this number",
